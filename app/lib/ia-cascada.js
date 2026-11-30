@@ -31,7 +31,6 @@ const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * ============================================================================
  * CONFIGURACIÓN CENTRALIZADA DE MODELOS Y PROVEEDORES DE IA
- * Proveedores activos: Google Gemini, Groq, Mistral AI y OpenRouter.
  * ============================================================================
  */
 export const CONFIG_MODELOS = {
@@ -39,7 +38,7 @@ export const CONFIG_MODELOS = {
     activo: true,
     timeoutMs: {
       generar: 6000,
-      corregir: 5500,
+      corregir: 4500,
     },
     modelos: [
       { id: "gemini-3.5-flash-lite", esLite: true },
@@ -58,10 +57,8 @@ export const CONFIG_MODELOS = {
       maxTokens: { generar: 2000, corregir: 900 },
       modelos: [
         { id: "openai/gpt-oss-120b", soportaJsonMode: true },
-        { id: "llama-3.3-70b-versatile", soportaJsonMode: true },
-        { id: "qwen/qwen3-32b", soportaJsonMode: true },
         { id: "openai/gpt-oss-20b", soportaJsonMode: false },
-        { id: "llama-3.1-8b-instant", soportaJsonMode: true },
+        { id: "meta-llama/llama-4-scout-17b-16e-instruct", soportaJsonMode: true },
       ],
     },
     {
@@ -122,7 +119,12 @@ export function parsearJsonSeguro(texto) {
   if (inicio === -1 || fin === -1) {
     throw new Error("Respuesta sin formato JSON válido.");
   }
-  return JSON.parse(limpio.slice(inicio, fin + 1));
+
+  const candidato = limpio
+    .slice(inicio, fin + 1)
+    .replace(/,\s*([}\]])/g, "$1");
+
+  return JSON.parse(candidato);
 }
 
 async function intentarGoogle({
@@ -136,11 +138,15 @@ async function intentarGoogle({
   const clavesGoogle = obtenerClaves("GEMINI_API_KEY");
   if (!CONFIG_MODELOS.google.activo || clavesGoogle.length === 0) return null;
 
-  const timeoutMs = CONFIG_MODELOS.google.timeoutMs[tarea] || 5500;
+  const timeoutMs = CONFIG_MODELOS.google.timeoutMs[tarea] || 4500;
   const clavesOrdenadas = barajar(clavesGoogle);
+
+  // Priorizar siempre los modelos lite (500 req/día) antes que los de 20 req/día
+  const lites = CONFIG_MODELOS.google.modelos.filter((m) => m.esLite);
+  const estandar = CONFIG_MODELOS.google.modelos.filter((m) => !m.esLite);
   const modelosOrdenados =
     tarea === "corregir"
-      ? barajar(CONFIG_MODELOS.google.modelos)
+      ? [...lites, ...barajar(estandar)]
       : CONFIG_MODELOS.google.modelos;
 
   for (const apiKey of clavesOrdenadas) {
@@ -242,6 +248,8 @@ async function intentarProveedorOpenAI({
         console.warn(
           `⚠️ [${tarea}] Saltando ${proveedor.nombre} ${modelo.id} (${res.status})`
         );
+        // Si Mistral devuelve 402 (sin plan gratuito activado), no probar el segundo modelo
+        if (res.status === 402) break;
       }
     } catch (err) {
       console.warn(
@@ -267,7 +275,6 @@ export async function ejecutarCascadaIA({
 }) {
   const promptExterno = promptLigero || promptCompleto;
 
-  // Escalonado imperceptible (0 - 1.5s) para suavizar 30 clics simultáneos en el aula
   if (tarea === "corregir") {
     await esperar(Math.floor(Math.random() * 1500));
   }
@@ -284,7 +291,7 @@ export async function ejecutarCascadaIA({
       : [...rapidos, ...(openRouter ? [openRouter] : [])];
 
   const empezarPorGoogle =
-    tarea !== "corregir" || rapidos.length === 0 || Math.random() < 0.5;
+    tarea !== "corregir" || rapidos.length === 0 || Math.random() < 0.65;
 
   if (empezarPorGoogle) {
     const resGoogle = await intentarGoogle({
