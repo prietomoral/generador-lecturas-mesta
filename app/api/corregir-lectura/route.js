@@ -22,14 +22,8 @@ function calcularMediaNiveles(nivelComp, nivelExpr) {
 const ESQUEMA_ITEM_CORRECCION = {
   type: Type.OBJECT,
   properties: {
-    nivel_comprension: {
-      type: Type.STRING,
-      enum: NIVELES_VALIDOS,
-    },
-    nivel_expresion: {
-      type: Type.STRING,
-      enum: NIVELES_VALIDOS,
-    },
+    nivel_comprension: { type: Type.STRING, enum: NIVELES_VALIDOS },
+    nivel_expresion: { type: Type.STRING, enum: NIVELES_VALIDOS },
     estado: { type: Type.STRING },
     pista_comprension: { type: Type.STRING },
     consejo_redaccion: { type: Type.STRING },
@@ -46,31 +40,13 @@ const ESQUEMA_ITEM_CORRECCION = {
 const ESQUEMA_CORRECCION = {
   type: Type.OBJECT,
   properties: {
-    nivel_global: {
-      type: Type.STRING,
-      enum: NIVELES_VALIDOS,
-    },
-    nivel_comprension_global: {
-      type: Type.STRING,
-      enum: NIVELES_VALIDOS,
-    },
-    nivel_expresion_global: {
-      type: Type.STRING,
-      enum: NIVELES_VALIDOS,
-    },
+    nivel_global: { type: Type.STRING, enum: NIVELES_VALIDOS },
+    nivel_comprension_global: { type: Type.STRING, enum: NIVELES_VALIDOS },
+    nivel_expresion_global: { type: Type.STRING, enum: NIVELES_VALIDOS },
     comentario_general: { type: Type.STRING },
-    correcciones_literales: {
-      type: Type.ARRAY,
-      items: ESQUEMA_ITEM_CORRECCION,
-    },
-    correcciones_inferenciales: {
-      type: Type.ARRAY,
-      items: ESQUEMA_ITEM_CORRECCION,
-    },
-    correccion_resumen: {
-      ...ESQUEMA_ITEM_CORRECCION,
-      nullable: true,
-    },
+    correcciones_literales: { type: Type.ARRAY, items: ESQUEMA_ITEM_CORRECCION },
+    correcciones_inferenciales: { type: Type.ARRAY, items: ESQUEMA_ITEM_CORRECCION },
+    correccion_resumen: { ...ESQUEMA_ITEM_CORRECCION, nullable: true },
   },
   required: [
     "nivel_global",
@@ -83,23 +59,12 @@ const ESQUEMA_CORRECCION = {
 };
 
 const INSTRUCCIONES_SISTEMA = `
-Eres un ENTRENADOR PERSONAL DE COMPETENCIA LINGÜÍSTICA (Comprensión Lectora/Oral y Expresión Escrita) del IESO Sierra la Mesta (Extremadura, España).
-Tu misión NO es examinar ni dar respuestas hechas, sino entrenar al alumno/a para que descubra la solución por sí mismo y mejore su escritura.
-
-REGLAS ESTRICTAS:
-1. DESGLOSE EN DOS INDICADORES INDEPENDIENTES (SIN COMPENSARLOS ENTRE SÍ):
-  - "nivel_comprension" / "nivel_comprension_global": Valora EXCLUSIVAMENTE el fondo, la exactitud, la deducción y el acierto respecto al contenido del texto/audio, aunque haya faltas de ortografía o redacción pobre.
-  - "nivel_expresion" / "nivel_expresion_global": Valora EXCLUSIVAMENTE la forma: ortografía (tildes, b/v, h, mayúsculas), gramática (concordancia, tiempos verbales), puntuación y coherencia/cohesión textual (oraciones completas, conectores, ausencia de repeticiones o copia literal).
-  - Una buena comprensión NUNCA debe ocultar deficiencias de escritura, y una redacción correcta NUNCA debe ocultar un error de comprensión.
-2. PROHIBIDO DAR LA SOLUCIÓN: Si la respuesta o el resumen es incorrecto, incompleto o está en blanco, NUNCA escribas la respuesta correcta ni redactes el resumen por el alumno/a ni copies frases literales que resuelvan la actividad.
-  - En "pista_comprension": da pistas sobre en qué parte o idea del texto fijarse o qué relación deducir.
-  - En "consejo_redaccion": señala de forma concreta y constructiva qué mejorar en ortografía, puntuación, gramática o construcción de la oración (p. ej. iniciar con mayúscula, cerrar con punto, revisar tildes, construir oración completa con sujeto y predicado, usar conectores). Si está bien escrito, refuerza sus aciertos.
-3. ESCALA CUALITATIVA EXCLUSIVA (SIN NÚMEROS): Usa ÚNICAMENTE uno de estos cuatro niveles exactos:
-  - "No conseguido"
-  - "Bajamente Conseguido"
-  - "Conseguido"
-  - "Altamente Conseguido"
-4. ESTADO POR PREGUNTA / RESUMEN: Usa exactamente "Correcta", "Parcial" o "A mejorar".
+Eres un ENTRENADOR PERSONAL DE COMPETENCIA LINGÜÍSTICA (Comprensión y Expresión Escrita) del IESO Sierra la Mesta (Extremadura).
+No des nunca la solución ni redactes por el alumno/a; entrena para que descubra el acierto y mejore su escritura.
+1. Evalúa por separado "nivel_comprension" (exactitud/fondo respecto a la respuesta modelo) y "nivel_expresion" (ortografía, tildes, mayúsculas, puntuación, gramática, coherencia).
+2. Usa SOLO estos 4 niveles: "No conseguido", "Bajamente Conseguido", "Conseguido", "Altamente Conseguido".
+3. En "estado" usa SOLO: "Correcta", "Parcial" o "A mejorar".
+4. En "pista_comprension" da una pista sin revelar la respuesta; en "consejo_redaccion" da un consejo concreto de escritura.
 `;
 
 function contarPalabras(texto) {
@@ -131,13 +96,9 @@ function normalizarResultado(data) {
   const normalizarItem = (item) => {
     const comp = NIVELES_VALIDOS.includes(item?.nivel_comprension)
       ? item.nivel_comprension
-      : NIVELES_VALIDOS.includes(item?.nivel_pregunta)
-      ? item.nivel_pregunta
       : "No conseguido";
     const expr = NIVELES_VALIDOS.includes(item?.nivel_expresion)
       ? item.nivel_expresion
-      : NIVELES_VALIDOS.includes(item?.nivel_pregunta)
-      ? item.nivel_pregunta
       : "No conseguido";
 
     return {
@@ -168,11 +129,22 @@ function normalizarResultado(data) {
   };
 }
 
+function construirPromptSistemaJson(incluyeResumen) {
+  const ejemploItem = `{"nivel_comprension":"Conseguido","nivel_expresion":"Bajamente Conseguido","estado":"Parcial","pista_comprension":"string","consejo_redaccion":"string"}`;
+  const ejemploResumen = incluyeResumen ? `,"correccion_resumen":${ejemploItem}` : "";
+
+  return `${INSTRUCCIONES_SISTEMA}
+Devuelve SOLO un JSON válido (sin texto antes ni después, ni bloques \`\`\`) con esta estructura exacta:
+{"nivel_global":"Bajamente Conseguido","nivel_comprension_global":"Conseguido","nivel_expresion_global":"Bajamente Conseguido","comentario_general":"string","correcciones_literales":[${ejemploItem}],"correcciones_inferenciales":[${ejemploItem}]${ejemploResumen}}`;
+}
+
+// 1. PROVEEDOR PRINCIPAL: Google Gemini Flash
 async function corregirConGoogle(prompt) {
   const modelosGoogle = [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
   ];
 
   for (const modelo of modelosGoogle) {
@@ -190,91 +162,141 @@ async function corregirConGoogle(prompt) {
       });
 
       const timeout = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("Timeout Google")), 8000)
+        setTimeout(() => reject(new Error("Timeout Google (6s)")), 6000)
       );
 
       const response = await Promise.race([promesa, timeout]);
-      const data = parsearJsonSeguro(response.text);
+      const data = parsearJsonSeguro(response.text || "");
       if (NIVELES_VALIDOS.includes(data.nivel_global)) {
         return normalizarResultado(data);
       }
     } catch (err) {
-      console.warn(`⚠️ [corregir-lectura] Saltando Google ${modelo}:${err.message}`);
+      console.warn(`⚠️ [corregir-lectura] Saltando Google ${modelo}: ${err.message}`);
     }
   }
   return null;
 }
 
-async function corregirConGroq(prompt, incluyeResumen) {
+// 2. SEGUNDO PROVEEDOR: Groq (ultracompacto en tokens para soportar toda el aula)
+async function corregirConGroq(promptLigero, incluyeResumen) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    throw new Error("No hay GROQ_API_KEY configurada para respaldo.");
+    console.warn("⚠️ [corregir-lectura] Falta GROQ_API_KEY");
+    return null;
   }
 
   const modelosGroq = [
-    "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "llama-3.1-8b-instant",
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
   ];
 
-  let ultimoError = "";
-
-  const ejemploItem = `{ "nivel_comprension": "Conseguido", "nivel_expresion": "Bajamente Conseguido", "estado": "Parcial", "pista_comprension": "string", "consejo_redaccion": "string" }`;
-  const ejemploResumen = incluyeResumen
-    ? `,\n  "correccion_resumen": ${ejemploItem}`
-    : "";
-
   const urlGroq = ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/");
+  const systemPrompt = construirPromptSistemaJson(incluyeResumen);
 
   for (const modelo of modelosGroq) {
     try {
+      const bodyPayload = {
+        model: modelo,
+        temperature: 0.35,
+        max_tokens: 900,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: promptLigero },
+        ],
+      };
+
+      if (modelo.includes("120b")) {
+        bodyPayload.response_format = { type: "json_object" };
+      }
+
       const res = await fetch(urlGroq, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model: modelo,
-          temperature: 0.35,
-          max_tokens: 2600,
-          response_format: { type: "json_object" },
-          messages: [
-            {
-              role: "system",
-              content: `${INSTRUCCIONES_SISTEMA}
-Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta:
-{
-  "nivel_global": "Bajamente Conseguido",
-  "nivel_comprension_global": "Conseguido",
-  "nivel_expresion_global": "Bajamente Conseguido",
-  "comentario_general": "string",
-  "correcciones_literales": [${ejemploItem}],
-  "correcciones_inferenciales": [${ejemploItem}]${ejemploResumen}
-}`,
-            },
-            { role: "user", content: prompt },
-          ],
-        }),
+        body: JSON.stringify(bodyPayload),
       });
 
       if (res.ok) {
         const data = await res.json();
         const parsed = parsearJsonSeguro(data.choices[0].message.content);
         if (NIVELES_VALIDOS.includes(parsed.nivel_global)) {
+          console.log(`✅ [corregir-lectura] Éxito con Groq ${modelo}`);
           return normalizarResultado(parsed);
         }
+      } else {
+        console.warn(`⚠️ [corregir-lectura] Saltando Groq ${modelo} (${res.status})`);
       }
-
-      ultimoError = `Groq ${modelo} (${res.status}):${await res.text()}`;
     } catch (err) {
-      ultimoError = err.message;
+      console.warn(`⚠️ [corregir-lectura] Error Groq ${modelo}: ${err.message}`);
     }
   }
 
-  throw new Error(ultimoError || "No se pudo evaluar la actividad en este momento.");
+  return null;
+}
+
+// 3. TERCER PROVEEDOR: OpenRouter (enrutador automático gratuito con doble intento JSON)
+async function corregirConOpenRouter(promptLigero, incluyeResumen) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    console.warn("⚠️ [corregir-lectura] Falta OPENROUTER_API_KEY en .env.local / Vercel");
+    return null;
+  }
+
+  const intentosOpenRouter = [
+    { model: "openrouter/free", jsonMode: true },
+    { model: "openrouter/free", jsonMode: false },
+  ];
+
+  const urlOpenRouter = ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/");
+  const refererUrl = ["https:/", "generador-lecturas-mesta.vercel.app"].join("/");
+  const systemPrompt = construirPromptSistemaJson(incluyeResumen);
+
+  for (const intento of intentosOpenRouter) {
+    try {
+      const payload = {
+        model: intento.model,
+        temperature: 0.3,
+        max_tokens: 1100,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: promptLigero },
+        ],
+      };
+
+      if (intento.jsonMode) {
+        payload.response_format = { type: "json_object" };
+      }
+
+      const res = await fetch(urlOpenRouter, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "HTTP-Referer": refererUrl,
+          "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const content = data?.choices?.[0]?.message?.content || "";
+        const parsed = parsearJsonSeguro(content);
+        if (NIVELES_VALIDOS.includes(parsed.nivel_global)) {
+          console.log(`✅ [corregir-lectura] Éxito con OpenRouter (${data.model || intento.model})`);
+          return normalizarResultado(parsed);
+        }
+      } else {
+        console.warn(`⚠️ [corregir-lectura] Saltando OpenRouter ${intento.model} (${res.status})`);
+      }
+    } catch (err) {
+      console.warn(`⚠️ [corregir-lectura] Error OpenRouter ${intento.model}: ${err.message}`);
+    }
+  }
+
+  return null;
 }
 
 export async function POST(request) {
@@ -312,50 +334,69 @@ export async function POST(request) {
     const bloqueLiterales = (preguntas_literales || [])
       .map(
         (p, i) =>
-          `L${i + 1}. Pregunta: "${p.pregunta}" | Respuesta modelo (SOLO PARA TI, NO LA REVELES): "${p.respuesta}" | Respuesta del alumno/a: "${respuestasAlumnoLiterales?.[i] || "(En blanco)"}"`
+          `L${i + 1}. Pregunta: "${p.pregunta}" | Modelo (NO REVELAR): "${p.respuesta}" | Alumno: "${respuestasAlumnoLiterales?.[i] || "(En blanco)"}"`
       )
       .join("\n");
 
     const bloqueInferenciales = (preguntas_inferenciales || [])
       .map(
         (p, i) =>
-          `I${i + 1}. Pregunta: "${p.pregunta}" | Respuesta modelo (SOLO PARA TI, NO LA REVELES): "${p.respuesta}" | Respuesta del alumno/a: "${respuestasAlumnoInferenciales?.[i] || "(En blanco)"}"`
+          `I${i + 1}. Pregunta: "${p.pregunta}" | Modelo (NO REVELAR): "${p.respuesta}" | Alumno: "${respuestasAlumnoInferenciales?.[i] || "(En blanco)"}"`
       )
       .join("\n");
 
     const bloqueResumen = requiereResumen
-      ? `\n--- ACTIVIDAD FINAL: REDACCIÓN DE RESUMEN (MÍNIMO ${minPalabras} PALABRAS) ---\n` +
-        (resumenModelo
-          ? `Resumen modelo de referencia (SOLO PARA TI, NO LO REVELES): "${resumenModelo}"\n`
-          : "") +
-        `Resumen redactado por el alumno/a (${contarPalabras(respuestaAlumnoResumen)} palabras): "${respuestaAlumnoResumen}"`
+      ? `\n--- RESUMEN (MÍN. ${minPalabras} PALABRAS) ---\n` +
+        (resumenModelo ? `Modelo (NO REVELAR): "${resumenModelo}"\n` : "") +
+        `Alumno (${contarPalabras(respuestaAlumnoResumen)} palabras): "${respuestaAlumnoResumen}"`
       : "";
 
-    const prompt = `
-Nivel del alumnado: ${edad || "ESO"}
-Intento número: ${intentoActual || 1} de 10
-Título de la lectura: "${titulo}"
-Texto de referencia:
+    // Prompt completo para Google Gemini (ventana de contexto amplia)
+    const promptCompleto = `
+Nivel: ${edad || "ESO"} | Intento: ${intentoActual || 1}/10 | Lectura: "${titulo}"
+Texto:
 """
 ${texto}
 """
 
-RESPUESTAS DEL ALUMNO/A A ENTRENAR:
-${bloqueLiterales ? `--- COMPRENSIÓN LITERAL ---\n${bloqueLiterales}` : ""}
-${bloqueInferenciales ? `\n--- COMPRENSIÓN INFERENCIAL ---\n${bloqueInferenciales}` : ""}${bloqueResumen}
-
-Actúa como entrenador: desglosa cada respuesta${
-      requiereResumen ? " y el resumen final en 'correccion_resumen'" : ""
-    } en DOS indicadores independientes ("nivel_comprension" para el fondo/exactitud y "nivel_expresion" para ortografía, gramática, puntuación y coherencia textual) usando SOLO los 4 niveles ("No conseguido", "Bajamente Conseguido", "Conseguido", "Altamente Conseguido"). Da pistas de comprensión sin revelar la solución y consejos concretos de redacción.
+RESPUESTAS A EVALUAR:
+${bloqueLiterales ? `--- LITERALES ---\n${bloqueLiterales}` : ""}
+${bloqueInferenciales ? `\n--- INFERENCIALES ---\n${bloqueInferenciales}` : ""}${bloqueResumen}
 `.trim();
 
-    const resGoogle = await corregirConGoogle(prompt);
+    // Prompt ligero para Groq y OpenRouter (usa las respuestas modelo sin reenviar todo el texto, ahorrando un 75% de tokens por minuto)
+    const promptLigero = `
+Nivel: ${edad || "ESO"} | Intento: ${intentoActual || 1}/10 | Lectura: "${titulo}"
+RESPUESTAS A EVALUAR (compara con las respuestas modelo sin revelarlas):
+${bloqueLiterales ? `--- LITERALES ---\n${bloqueLiterales}` : ""}
+${bloqueInferenciales ? `\n--- INFERENCIALES ---\n${bloqueInferenciales}` : ""}${bloqueResumen}
+`.trim();
+
+    // 1. Google Gemini Flash
+    const resGoogle = await corregirConGoogle(promptCompleto);
     if (resGoogle) {
       return NextResponse.json(resGoogle);
     }
 
-    const resGroq = await corregirConGroq(prompt, requiereResumen);
-    return NextResponse.json(resGroq);
+    // 2. Groq (ultracompacto en tokens)
+    const resGroq = await corregirConGroq(promptLigero, requiereResumen);
+    if (resGroq) {
+      return NextResponse.json(resGroq);
+    }
+
+    // 3. OpenRouter (enrutador automático gratuito)
+    const resOpenRouter = await corregirConOpenRouter(promptLigero, requiereResumen);
+    if (resOpenRouter) {
+      return NextResponse.json(resOpenRouter);
+    }
+
+    return NextResponse.json(
+      {
+        error:
+          "Los servidores de corrección están ocupados por muchos alumnos a la vez. Espera 15 segundos y vuelve a pulsar.",
+      },
+      { status: 429 }
+    );
   } catch (error) {
     console.error("❌ [corregir-lectura] Error:", error);
     return NextResponse.json(

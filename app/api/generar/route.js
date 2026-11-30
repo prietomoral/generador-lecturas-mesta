@@ -46,11 +46,36 @@ function normalizarParrafos(texto) {
     .trim();
 }
 
+function parsearJsonSeguro(texto) {
+  const limpio = (texto || "")
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+  const inicio = limpio.indexOf("{");
+  const fin = limpio.lastIndexOf("}");
+  if (inicio === -1 || fin === -1) {
+    throw new Error("Respuesta sin formato JSON válido.");
+  }
+  return JSON.parse(limpio.slice(inicio, fin + 1));
+}
+
+const SYSTEM_PROMPT_GENERAR = `Eres un docente experto del IESO Sierra la Mesta. Responde ÚNICAMENTE con un objeto JSON válido (sin texto adicional ni bloques markdown) con esta estructura exacta:
+{
+  "titulo": "string",
+  "texto": "string (organizado en varios párrafos separados por \\n\\n)",
+  "preguntas_literales": [{ "pregunta": "string", "respuesta": "string" }],
+  "preguntas_inferenciales": [{ "pregunta": "string", "respuesta": "string" }],
+  "resumen_modelo": "string (opcional, si se solicita resumen)"
+}`;
+
+// 1. PROVEEDOR PRINCIPAL: Google Gemini (modelos serie 3.x activos, timeout rápido de 6s)
 async function intentarConGoogle(prompt) {
   const modelosGoogle = [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
   ];
 
   for (const modelo of modelosGoogle) {
@@ -70,11 +95,11 @@ async function intentarConGoogle(prompt) {
       });
 
       const promesaTimeout = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("Timeout Google (15s)")), 15000)
+        setTimeout(() => reject(new Error("Timeout Google (6s)")), 6000)
       );
 
       const response = await Promise.race([promesaGemini, promesaTimeout]);
-      const data = JSON.parse(response.text || "{}");
+      const data = parsearJsonSeguro(response.text || "{}");
 
       if (data?.titulo && (data?.preguntas_literales || data?.preguntas_inferenciales)) {
         console.log(`✅ [generar-lectura] Éxito con Google: ${modelo}`);
@@ -88,115 +113,125 @@ async function intentarConGoogle(prompt) {
   return null;
 }
 
+// 2. SEGUNDO PROVEEDOR: Groq (modelos activos en tu cuenta)
 async function generarConGroq(prompt) {
   const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    throw new Error("No hay clave GROQ_API_KEY configurada para respaldo.");
-  }
+  if (!apiKey) return null;
 
-  const resModelos = await fetch("https://api.groq.com/openai/v1/models", {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
-
-  if (!resModelos.ok) {
-    throw new Error(`No se pudieron listar los modelos de Groq (${resModelos.status})`);
-  }
-
-  const listaData = await resModelos.json();
-  const idsDisponibles = (listaData.data || []).map((m) => m.id);
-
-  const candidatosTexto = idsDisponibles.filter((id) => {
-    const lower = id.toLowerCase();
-    const esChatValido =
-      lower.includes("llama") ||
-      lower.includes("gpt-oss") ||
-      lower.includes("mixtral") ||
-      lower.includes("gemma");
-
-    const esExcluido =
-      lower.includes("qwen") ||
-      lower.includes("whisper") ||
-      lower.includes("guard") ||
-      lower.includes("tts") ||
-      lower.includes("prompt") ||
-      lower.includes("orpheus") ||
-      lower.includes("audio") ||
-      lower.includes("vision");
-
-    return esChatValido && !esExcluido;
-  });
-
-  const preferencias = [
-    "llama-3.3-70b",
-    "llama-4-scout",
-    "llama-3.1-8b",
-    "gpt-oss-120b",
-    "gpt-oss-20b",
-    "llama-3.1-70b",
+  const modelosGroq = [
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
   ];
 
-  const ordenados = [...candidatosTexto].sort((a, b) => {
-    const idxA = preferencias.findIndex((p) => a.toLowerCase().includes(p));
-    const idxB = preferencias.findIndex((p) => b.toLowerCase().includes(p));
-    return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
-  });
+  const urlGroq = ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/");
 
-  if (ordenados.length === 0) {
-    throw new Error("No se encontró ningún modelo rápido activo en Groq.");
-  }
-
-  let ultimoError = "";
-
-  for (const modeloElegido of ordenados.slice(0, 5)) {
+  for (const modeloElegido of modelosGroq) {
     try {
       console.log(`2d. [generar-lectura] Intentando con Groq: ${modeloElegido}...`);
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const payload = {
+        model: modeloElegido,
+        temperature: 0.7,
+        max_tokens: 2000,
+        messages: [
+          { role: "system", content: SYSTEM_PROMPT_GENERAR },
+          { role: "user", content: prompt },
+        ],
+      };
+
+      if (modeloElegido.includes("120b")) {
+        payload.response_format = { type: "json_object" };
+      }
+
+      const res = await fetch(urlGroq, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model: modeloElegido,
-          temperature: 0.7,
-          max_tokens: 2400,
-          response_format: { type: "json_object" },
-          messages: [
-            {
-              role: "system",
-              content: `Eres un docente experto del IESO Sierra la Mesta. Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta:
-{
-  "titulo": "string",
-  "texto": "string (organizado en varios párrafos separados por \\n\\n)",
-  "preguntas_literales": [{ "pregunta": "string", "respuesta": "string" }],
-  "preguntas_inferenciales": [{ "pregunta": "string", "respuesta": "string" }],
-  "resumen_modelo": "string (opcional, si se solicita resumen)"
-}`,
-            },
-            { role: "user", content: prompt },
-          ],
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (res.ok) {
         const data = await res.json();
-        const parsed = JSON.parse(data.choices[0].message.content);
+        const parsed = parsearJsonSeguro(data.choices[0].message.content);
         if (parsed?.titulo && (parsed?.preguntas_literales || parsed?.preguntas_inferenciales)) {
           console.log(`✅ [generar-lectura] Éxito con Groq: ${modeloElegido}`);
           return parsed;
         }
+      } else {
+        console.warn(`⚠️ [generar-lectura] Saltando Groq ${modeloElegido} (${res.status})`);
       }
-
-      const errText = await res.text();
-      ultimoError = `Groq ${modeloElegido} (${res.status}): ${errText}`;
-      console.warn(`⚠️ [generar-lectura] Saltando ${ultimoError}`);
     } catch (err) {
-      ultimoError = err.message;
       console.warn(`⚠️ [generar-lectura] Error con Groq ${modeloElegido}: ${err.message}`);
     }
   }
 
-  throw new Error(ultimoError || "Todos los modelos de respaldo están ocupados.");
+  return null;
+}
+
+// 3. TERCER PROVEEDOR ALTERNATIVO: OpenRouter (enrutador automático gratuito con margen para razonadores)
+async function generarConOpenRouter(prompt) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    console.warn("⚠️ [generar-lectura] Falta OPENROUTER_API_KEY en .env.local / Vercel");
+    return null;
+  }
+
+  const intentosOpenRouter = [
+    { model: "openrouter/free", jsonMode: true },
+    { model: "openrouter/free", jsonMode: false },
+    { model: "openrouter/free", jsonMode: false },
+  ];
+
+  const urlOpenRouter = ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/");
+  const refererUrl = ["https:/", "generador-lecturas-mesta.vercel.app"].join("/");
+
+  for (const intento of intentosOpenRouter) {
+    try {
+      console.log(`2e. [generar-lectura] Intentando con OpenRouter (${intento.model}, json=${intento.jsonMode})...`);
+      const payload = {
+        model: intento.model,
+        temperature: 0.7,
+        max_tokens: 4000,
+        messages: [
+          { role: "system", content: SYSTEM_PROMPT_GENERAR },
+          { role: "user", content: prompt },
+        ],
+      };
+
+      if (intento.jsonMode) {
+        payload.response_format = { type: "json_object" };
+      }
+
+      const res = await fetch(urlOpenRouter, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "HTTP-Referer": refererUrl,
+          "X-Title": "IESO Sierra la Mesta - Generador Lecturas",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const msg = data?.choices?.[0]?.message || {};
+        const content = msg.content || msg.reasoning || "";
+        const parsed = parsearJsonSeguro(content);
+        if (parsed?.titulo && (parsed?.preguntas_literales || parsed?.preguntas_inferenciales)) {
+          console.log(`✅ [generar-lectura] Éxito con OpenRouter (${data.model || intento.model})`);
+          return parsed;
+        }
+      } else {
+        console.warn(`⚠️ [generar-lectura] Saltando OpenRouter ${intento.model} (${res.status})`);
+      }
+    } catch (err) {
+      console.warn(`⚠️ [generar-lectura] Error con OpenRouter ${intento.model}: ${err.message}`);
+    }
+  }
+
+  return null;
 }
 
 export async function POST(request) {
@@ -302,10 +337,27 @@ y ${datos.numInferenciales} preguntas inferenciales (requieren deducción).${ins
 `.trim();
     }
 
+    // Cascada de 3 proveedores independientes: Google Gemini -> Groq -> OpenRouter
     let resultado = await intentarConGoogle(prompt);
+
     if (!resultado) {
-      console.log("2c. [generar-lectura] Google no disponible. Iniciando cascada rápida en Groq...");
+      console.log("2c. [generar-lectura] Google no disponible. Iniciando cascada en Groq...");
       resultado = await generarConGroq(prompt);
+    }
+
+    if (!resultado) {
+      console.log("2e. [generar-lectura] Groq ocupado. Iniciando respaldo en OpenRouter...");
+      resultado = await generarConOpenRouter(prompt);
+    }
+
+    if (!resultado) {
+      return NextResponse.json(
+        {
+          error:
+            "Los servidores de IA están saturados en este momento. Espera 15 segundos y vuelve a pulsar Generar.",
+        },
+        { status: 429 }
+      );
     }
 
     if (esTextoSubido) {
