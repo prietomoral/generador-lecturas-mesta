@@ -1,11 +1,37 @@
 import { GoogleGenAI } from "@google/genai";
 
-const ai = new GoogleGenAI();
+/**
+ * Permite poner varias claves separadas por comas en .env.local / Vercel:
+ * Ej: GEMINI_API_KEY=AIzaSy...,AIzaSy...
+ */
+function obtenerClaves(nombreEnv) {
+  const raw = process.env[nombreEnv] || "";
+  return raw
+    .split(",")
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
+
+function elegirAleatorio(lista) {
+  if (!lista || lista.length === 0) return null;
+  return lista[Math.floor(Math.random() * lista.length)];
+}
+
+function barajar(lista) {
+  const copia = [...lista];
+  for (let i = copia.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copia[i], copia[j]] = [copia[j], copia[i]];
+  }
+  return copia;
+}
+
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * ============================================================================
  * CONFIGURACIÓN CENTRALIZADA DE MODELOS Y PROVEEDORES DE IA
- * Añade, quita o reordena aquí cualquier modelo sin tocar el resto del código.
+ * Proveedores activos: Google Gemini, Groq, Mistral AI y OpenRouter.
  * ============================================================================
  */
 export const CONFIG_MODELOS = {
@@ -13,7 +39,7 @@ export const CONFIG_MODELOS = {
     activo: true,
     timeoutMs: {
       generar: 6000,
-      corregir: 6000,
+      corregir: 5500,
     },
     modelos: [
       { id: "gemini-3.5-flash-lite", esLite: true },
@@ -23,45 +49,57 @@ export const CONFIG_MODELOS = {
     ],
   },
 
-  groq: {
-    activo: true,
-    url: ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/"),
-    maxTokens: {
-      generar: 2000,
-      corregir: 900,
+  proveedoresOpenAI: [
+    {
+      nombre: "Groq",
+      envKey: "GROQ_API_KEY",
+      activo: true,
+      url: ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/"),
+      maxTokens: { generar: 2000, corregir: 900 },
+      modelos: [
+        { id: "openai/gpt-oss-120b", soportaJsonMode: true },
+        { id: "llama-3.3-70b-versatile", soportaJsonMode: true },
+        { id: "qwen/qwen3-32b", soportaJsonMode: true },
+        { id: "openai/gpt-oss-20b", soportaJsonMode: false },
+        { id: "llama-3.1-8b-instant", soportaJsonMode: true },
+      ],
     },
-    modelos: [
-      { id: "openai/gpt-oss-120b", soportaJsonMode: true },
-      { id: "openai/gpt-oss-20b", soportaJsonMode: false },
-    ],
-  },
-
-  openrouter: {
-    activo: true,
-    url: ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/"),
-    referer: ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
-    appName: "IESO Sierra la Mesta - Entrenador Linguistico",
-    maxTokens: {
-      generar: 4000, // Margen amplio para modelos razonadores
-      corregir: 1100,
+    {
+      nombre: "Mistral",
+      envKey: "MISTRAL_API_KEY",
+      activo: true,
+      url: ["https:/", "api.mistral.ai", "v1", "chat", "completions"].join("/"),
+      maxTokens: { generar: 2200, corregir: 950 },
+      modelos: [
+        { id: "mistral-small-latest", soportaJsonMode: true },
+        { id: "open-mistral-nemo", soportaJsonMode: true },
+      ],
     },
-    modelos: [
-      { id: "openrouter/free", soportaJsonMode: true },
-      { id: "openrouter/free", soportaJsonMode: false },
-      { id: "openrouter/free", soportaJsonMode: false },
-    ],
-  },
+    {
+      nombre: "OpenRouter",
+      envKey: "OPENROUTER_API_KEY",
+      activo: true,
+      url: ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/"),
+      headersExtra: {
+        "HTTP-Referer": ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
+        "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
+      },
+      maxTokens: { generar: 4000, corregir: 1200 },
+      modelos: [
+        { id: "openrouter/free", soportaJsonMode: true },
+        { id: "openrouter/free", soportaJsonMode: false },
+        { id: "openrouter/free", soportaJsonMode: false },
+      ],
+    },
+  ],
 
   transcripcion: {
     groqWhisper: {
       activo: true,
       url: ["https:/", "api.groq.com", "openai", "v1", "audio", "transcriptions"].join("/"),
-      maxBytes: 24 * 1024 * 1024, // 24 MB
+      maxBytes: 24 * 1024 * 1024,
       idioma: "es",
-      modelos: [
-        "whisper-large-v3-turbo",
-        "whisper-large-v3",
-      ],
+      modelos: ["whisper-large-v3-turbo", "whisper-large-v3"],
     },
     supadata: {
       activo: true,
@@ -71,11 +109,9 @@ export const CONFIG_MODELOS = {
   },
 };
 
-/**
- * Extrae y parsea un objeto JSON aunque venga rodeado de texto o bloques markdown.
- */
 export function parsearJsonSeguro(texto) {
   const limpio = (texto || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/^```json\s*/i, "")
     .replace(/^```\s*/i, "")
     .replace(/```\s*$/i, "")
@@ -89,25 +125,28 @@ export function parsearJsonSeguro(texto) {
   return JSON.parse(limpio.slice(inicio, fin + 1));
 }
 
-/**
- * Ejecuta la cascada completa de texto/JSON: Google Gemini -> Groq -> OpenRouter
- */
-export async function ejecutarCascadaIA({
+async function intentarGoogle({
   tarea,
   systemPrompt,
   promptCompleto,
-  promptLigero,
   esquemaGoogle,
-  temperatura = 0.4,
+  temperatura,
   validar,
 }) {
-  const promptExterno = promptLigero || promptCompleto;
+  const clavesGoogle = obtenerClaves("GEMINI_API_KEY");
+  if (!CONFIG_MODELOS.google.activo || clavesGoogle.length === 0) return null;
 
-  // 1. GOOGLE GEMINI
-  if (CONFIG_MODELOS.google.activo) {
-    const timeoutMs = CONFIG_MODELOS.google.timeoutMs[tarea] || 6000;
+  const timeoutMs = CONFIG_MODELOS.google.timeoutMs[tarea] || 5500;
+  const clavesOrdenadas = barajar(clavesGoogle);
+  const modelosOrdenados =
+    tarea === "corregir"
+      ? barajar(CONFIG_MODELOS.google.modelos)
+      : CONFIG_MODELOS.google.modelos;
 
-    for (const modelo of CONFIG_MODELOS.google.modelos) {
+  for (const apiKey of clavesOrdenadas) {
+    const ai = new GoogleGenAI({ apiKey });
+
+    for (const modelo of modelosOrdenados) {
       try {
         const promesa = ai.models.generateContent({
           model: modelo.id,
@@ -121,7 +160,10 @@ export async function ejecutarCascadaIA({
         });
 
         const timeout = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Timeout Google (${timeoutMs / 1000}s)`)), timeoutMs)
+          setTimeout(
+            () => reject(new Error(`Timeout Google (${timeoutMs / 1000}s)`)),
+            timeoutMs
+          )
         );
 
         const response = await Promise.race([promesa, timeout]);
@@ -137,97 +179,74 @@ export async function ejecutarCascadaIA({
     }
   }
 
-  // 2. GROQ
-  if (CONFIG_MODELOS.groq.activo && process.env.GROQ_API_KEY) {
-    const maxTokens = CONFIG_MODELOS.groq.maxTokens[tarea] || 1200;
+  return null;
+}
 
-    for (const modelo of CONFIG_MODELOS.groq.modelos) {
-      try {
-        const payload = {
-          model: modelo.id,
-          temperature: temperatura,
-          max_tokens: maxTokens,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: promptExterno },
-          ],
-        };
+async function intentarProveedorOpenAI({
+  proveedor,
+  tarea,
+  systemPrompt,
+  promptExterno,
+  temperatura,
+  validar,
+}) {
+  const claves = obtenerClaves(proveedor.envKey);
+  if (!proveedor.activo || claves.length === 0) return null;
 
-        if (modelo.soportaJsonMode) {
-          payload.response_format = { type: "json_object" };
-        }
+  const maxTokens = proveedor.maxTokens[tarea] || 1200;
+  const apiKey = elegirAleatorio(claves);
 
-        const res = await fetch(CONFIG_MODELOS.groq.url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-          },
-          body: JSON.stringify(payload),
-        });
+  const modelosOrdenados =
+    tarea === "corregir" && proveedor.nombre !== "OpenRouter"
+      ? barajar(proveedor.modelos)
+      : proveedor.modelos;
 
-        if (res.ok) {
-          const data = await res.json();
-          const parsed = parsearJsonSeguro(data?.choices?.[0]?.message?.content || "");
-          if (validar(parsed)) {
-            console.log(`✅ [${tarea}] Éxito con Groq: ${modelo.id}`);
-            return parsed;
-          }
-        } else {
-          console.warn(`⚠️ [${tarea}] Saltando Groq ${modelo.id} (${res.status})`);
-        }
-      } catch (err) {
-        console.warn(`⚠️ [${tarea}] Error Groq ${modelo.id}: ${err.message}`);
+  for (const modelo of modelosOrdenados) {
+    try {
+      const payload = {
+        model: modelo.id,
+        temperature: temperatura,
+        max_tokens: maxTokens,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: promptExterno },
+        ],
+      };
+
+      if (modelo.soportaJsonMode) {
+        payload.response_format = { type: "json_object" };
       }
-    }
-  }
 
-  // 3. OPENROUTER
-  if (CONFIG_MODELOS.openrouter.activo && process.env.OPENROUTER_API_KEY) {
-    const maxTokens = CONFIG_MODELOS.openrouter.maxTokens[tarea] || 2000;
+      const res = await fetch(proveedor.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          ...(proveedor.headersExtra || {}),
+        },
+        body: JSON.stringify(payload),
+      });
 
-    for (const modelo of CONFIG_MODELOS.openrouter.modelos) {
-      try {
-        const payload = {
-          model: modelo.id,
-          temperature: temperatura,
-          max_tokens: maxTokens,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: promptExterno },
-          ],
-        };
-
-        if (modelo.soportaJsonMode) {
-          payload.response_format = { type: "json_object" };
+      if (res.ok) {
+        const data = await res.json();
+        const msg = data?.choices?.[0]?.message || {};
+        const content = msg.content || msg.reasoning || "";
+        const parsed = parsearJsonSeguro(content);
+        if (validar(parsed)) {
+          console.log(
+            `✅ [${tarea}] Éxito con ${proveedor.nombre}: ${data.model || modelo.id}`
+          );
+          return parsed;
         }
-
-        const res = await fetch(CONFIG_MODELOS.openrouter.url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-            "HTTP-Referer": CONFIG_MODELOS.openrouter.referer,
-            "X-Title": CONFIG_MODELOS.openrouter.appName,
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          const msg = data?.choices?.[0]?.message || {};
-          const content = msg.content || msg.reasoning || "";
-          const parsed = parsearJsonSeguro(content);
-          if (validar(parsed)) {
-            console.log(`✅ [${tarea}] Éxito con OpenRouter: ${data.model || modelo.id}`);
-            return parsed;
-          }
-        } else {
-          console.warn(`⚠️ [${tarea}] Saltando OpenRouter ${modelo.id} (${res.status})`);
-        }
-      } catch (err) {
-        console.warn(`⚠️ [${tarea}] Error OpenRouter ${modelo.id}: ${err.message}`);
+      } else {
+        console.warn(
+          `⚠️ [${tarea}] Saltando ${proveedor.nombre} ${modelo.id} (${res.status})`
+        );
       }
+    } catch (err) {
+      console.warn(
+        `⚠️ [${tarea}] Error ${proveedor.nombre} ${modelo.id}: ${err.message}`
+      );
     }
   }
 
@@ -235,14 +254,98 @@ export async function ejecutarCascadaIA({
 }
 
 /**
+ * Ejecuta la cascada completa con reparto de carga y escalonado para toda un aula.
+ */
+export async function ejecutarCascadaIA({
+  tarea,
+  systemPrompt,
+  promptCompleto,
+  promptLigero,
+  esquemaGoogle,
+  temperatura = 0.4,
+  validar,
+}) {
+  const promptExterno = promptLigero || promptCompleto;
+
+  // Escalonado imperceptible (0 - 1.5s) para suavizar 30 clics simultáneos en el aula
+  if (tarea === "corregir") {
+    await esperar(Math.floor(Math.random() * 1500));
+  }
+
+  const proveedoresActivos = CONFIG_MODELOS.proveedoresOpenAI.filter(
+    (p) => p.activo && obtenerClaves(p.envKey).length > 0
+  );
+  const openRouter = proveedoresActivos.find((p) => p.nombre === "OpenRouter");
+  const rapidos = proveedoresActivos.filter((p) => p.nombre !== "OpenRouter");
+
+  const listaProveedores =
+    tarea === "corregir"
+      ? [...barajar(rapidos), ...(openRouter ? [openRouter] : [])]
+      : [...rapidos, ...(openRouter ? [openRouter] : [])];
+
+  const empezarPorGoogle =
+    tarea !== "corregir" || rapidos.length === 0 || Math.random() < 0.5;
+
+  if (empezarPorGoogle) {
+    const resGoogle = await intentarGoogle({
+      tarea,
+      systemPrompt,
+      promptCompleto,
+      esquemaGoogle,
+      temperatura,
+      validar,
+    });
+    if (resGoogle) return resGoogle;
+  }
+
+  for (const proveedor of listaProveedores) {
+    const resProv = await intentarProveedorOpenAI({
+      proveedor,
+      tarea,
+      systemPrompt,
+      promptExterno,
+      temperatura,
+      validar,
+    });
+    if (resProv) return resProv;
+  }
+
+  if (!empezarPorGoogle) {
+    const resGoogle = await intentarGoogle({
+      tarea,
+      systemPrompt,
+      promptCompleto,
+      esquemaGoogle,
+      temperatura,
+      validar,
+    });
+    if (resGoogle) return resGoogle;
+  }
+
+  if (tarea === "corregir" && openRouter) {
+    await esperar(800 + Math.floor(Math.random() * 1000));
+    const resReintento = await intentarProveedorOpenAI({
+      proveedor: openRouter,
+      tarea,
+      systemPrompt,
+      promptExterno,
+      temperatura,
+      validar,
+    });
+    if (resReintento) return resReintento;
+  }
+
+  return null;
+}
+
+/**
  * Transcribe un archivo/blob de audio o vídeo en cascada usando los modelos Whisper configurados.
- * Devuelve un array de segmentos de texto listos para agrupar en párrafos.
  */
 export async function transcribirAudioCascada(blob, nombreArchivo) {
   const cfg = CONFIG_MODELOS.transcripcion.groqWhisper;
-  const apiKey = process.env.GROQ_API_KEY;
+  const claves = obtenerClaves("GROQ_API_KEY");
 
-  if (!cfg.activo || !apiKey) {
+  if (!cfg.activo || claves.length === 0) {
     throw new Error("Falta GROQ_API_KEY para transcribir archivos de audio/vídeo.");
   }
 
@@ -250,6 +353,7 @@ export async function transcribirAudioCascada(blob, nombreArchivo) {
     throw new Error("El archivo supera el límite de 24 MB permitido para transcripción.");
   }
 
+  const apiKey = elegirAleatorio(claves);
   let ultimoError = "No se pudo transcribir el archivo.";
 
   for (const modelo of cfg.modelos) {
