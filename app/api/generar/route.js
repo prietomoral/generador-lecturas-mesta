@@ -1,9 +1,8 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { Type } from "@google/genai";
 import { NextResponse } from "next/server";
+import { ejecutarCascadaIA } from "../../lib/ia-cascada";
 
 export const maxDuration = 60;
-
-const ai = new GoogleGenAI();
 
 const ESQUEMA_LECTURA = {
   type: Type.OBJECT,
@@ -37,29 +36,6 @@ const ESQUEMA_LECTURA = {
   required: ["titulo", "texto", "preguntas_literales", "preguntas_inferenciales"],
 };
 
-function normalizarParrafos(texto) {
-  if (!texto || typeof texto !== "string") return "";
-  return texto
-    .replace(/\\n/g, "\n")
-    .replace(/\r\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function parsearJsonSeguro(texto) {
-  const limpio = (texto || "")
-    .replace(/^```json\s*/i, "")
-    .replace(/^```\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
-  const inicio = limpio.indexOf("{");
-  const fin = limpio.lastIndexOf("}");
-  if (inicio === -1 || fin === -1) {
-    throw new Error("Respuesta sin formato JSON válido.");
-  }
-  return JSON.parse(limpio.slice(inicio, fin + 1));
-}
-
 const SYSTEM_PROMPT_GENERAR = `Eres un docente experto del IESO Sierra la Mesta. Responde ÚNICAMENTE con un objeto JSON válido (sin texto adicional ni bloques markdown) con esta estructura exacta:
 {
   "titulo": "string",
@@ -69,173 +45,16 @@ const SYSTEM_PROMPT_GENERAR = `Eres un docente experto del IESO Sierra la Mesta.
   "resumen_modelo": "string (opcional, si se solicita resumen)"
 }`;
 
-// 1. PROVEEDOR PRINCIPAL: Google Gemini (modelos serie 3.x activos, timeout rápido de 6s)
-async function intentarConGoogle(prompt) {
-  const modelosGoogle = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
-  ];
-
-  for (const modelo of modelosGoogle) {
-    try {
-      console.log(`2. [generar-lectura] Intentando con Google: ${modelo}...`);
-      const esLite = modelo.includes("lite");
-
-      const promesaGemini = ai.models.generateContent({
-        model: modelo,
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: ESQUEMA_LECTURA,
-          temperature: 0.7,
-          ...(esLite ? {} : { thinkingConfig: { thinkingBudget: 0 } }),
-        },
-      });
-
-      const promesaTimeout = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("Timeout Google (6s)")), 6000)
-      );
-
-      const response = await Promise.race([promesaGemini, promesaTimeout]);
-      const data = parsearJsonSeguro(response.text || "{}");
-
-      if (data?.titulo && (data?.preguntas_literales || data?.preguntas_inferenciales)) {
-        console.log(`✅ [generar-lectura] Éxito con Google: ${modelo}`);
-        return data;
-      }
-    } catch (err) {
-      console.warn(`⚠️ [generar-lectura] Saltando Google ${modelo}: ${err.message}`);
-    }
-  }
-
-  return null;
-}
-
-// 2. SEGUNDO PROVEEDOR: Groq (modelos activos en tu cuenta)
-async function generarConGroq(prompt) {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) return null;
-
-  const modelosGroq = [
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
-  ];
-
-  const urlGroq = ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/");
-
-  for (const modeloElegido of modelosGroq) {
-    try {
-      console.log(`2d. [generar-lectura] Intentando con Groq: ${modeloElegido}...`);
-      const payload = {
-        model: modeloElegido,
-        temperature: 0.7,
-        max_tokens: 2000,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT_GENERAR },
-          { role: "user", content: prompt },
-        ],
-      };
-
-      if (modeloElegido.includes("120b")) {
-        payload.response_format = { type: "json_object" };
-      }
-
-      const res = await fetch(urlGroq, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const parsed = parsearJsonSeguro(data.choices[0].message.content);
-        if (parsed?.titulo && (parsed?.preguntas_literales || parsed?.preguntas_inferenciales)) {
-          console.log(`✅ [generar-lectura] Éxito con Groq: ${modeloElegido}`);
-          return parsed;
-        }
-      } else {
-        console.warn(`⚠️ [generar-lectura] Saltando Groq ${modeloElegido} (${res.status})`);
-      }
-    } catch (err) {
-      console.warn(`⚠️ [generar-lectura] Error con Groq ${modeloElegido}: ${err.message}`);
-    }
-  }
-
-  return null;
-}
-
-// 3. TERCER PROVEEDOR ALTERNATIVO: OpenRouter (enrutador automático gratuito con margen para razonadores)
-async function generarConOpenRouter(prompt) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    console.warn("⚠️ [generar-lectura] Falta OPENROUTER_API_KEY en .env.local / Vercel");
-    return null;
-  }
-
-  const intentosOpenRouter = [
-    { model: "openrouter/free", jsonMode: true },
-    { model: "openrouter/free", jsonMode: false },
-    { model: "openrouter/free", jsonMode: false },
-  ];
-
-  const urlOpenRouter = ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/");
-  const refererUrl = ["https:/", "generador-lecturas-mesta.vercel.app"].join("/");
-
-  for (const intento of intentosOpenRouter) {
-    try {
-      console.log(`2e. [generar-lectura] Intentando con OpenRouter (${intento.model}, json=${intento.jsonMode})...`);
-      const payload = {
-        model: intento.model,
-        temperature: 0.7,
-        max_tokens: 4000,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT_GENERAR },
-          { role: "user", content: prompt },
-        ],
-      };
-
-      if (intento.jsonMode) {
-        payload.response_format = { type: "json_object" };
-      }
-
-      const res = await fetch(urlOpenRouter, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-          "HTTP-Referer": refererUrl,
-          "X-Title": "IESO Sierra la Mesta - Generador Lecturas",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const msg = data?.choices?.[0]?.message || {};
-        const content = msg.content || msg.reasoning || "";
-        const parsed = parsearJsonSeguro(content);
-        if (parsed?.titulo && (parsed?.preguntas_literales || parsed?.preguntas_inferenciales)) {
-          console.log(`✅ [generar-lectura] Éxito con OpenRouter (${data.model || intento.model})`);
-          return parsed;
-        }
-      } else {
-        console.warn(`⚠️ [generar-lectura] Saltando OpenRouter ${intento.model} (${res.status})`);
-      }
-    } catch (err) {
-      console.warn(`⚠️ [generar-lectura] Error con OpenRouter ${intento.model}: ${err.message}`);
-    }
-  }
-
-  return null;
+function normalizarParrafos(texto) {
+  if (!texto || typeof texto !== "string") return "";
+  return texto
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export async function POST(request) {
-  console.log("1. [generar-lectura] Petición recibida desde el formulario...");
   try {
     const datos = await request.json();
 
@@ -337,18 +156,15 @@ y ${datos.numInferenciales} preguntas inferenciales (requieren deducción).${ins
 `.trim();
     }
 
-    // Cascada de 3 proveedores independientes: Google Gemini -> Groq -> OpenRouter
-    let resultado = await intentarConGoogle(prompt);
-
-    if (!resultado) {
-      console.log("2c. [generar-lectura] Google no disponible. Iniciando cascada en Groq...");
-      resultado = await generarConGroq(prompt);
-    }
-
-    if (!resultado) {
-      console.log("2e. [generar-lectura] Groq ocupado. Iniciando respaldo en OpenRouter...");
-      resultado = await generarConOpenRouter(prompt);
-    }
+    let resultado = await ejecutarCascadaIA({
+      tarea: "generar",
+      systemPrompt: SYSTEM_PROMPT_GENERAR,
+      promptCompleto: prompt,
+      esquemaGoogle: ESQUEMA_LECTURA,
+      temperatura: 0.7,
+      validar: (data) =>
+        Boolean(data?.titulo && (data?.preguntas_literales || data?.preguntas_inferenciales)),
+    });
 
     if (!resultado) {
       return NextResponse.json(

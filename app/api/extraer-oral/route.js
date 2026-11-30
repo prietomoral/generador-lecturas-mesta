@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Innertube } from "youtubei.js";
 import { fetchTranscript } from "youtube-transcript-plus";
+import { CONFIG_MODELOS, transcribirAudioCascada } from "../../lib/ia-cascada";
 
 export const maxDuration = 60;
 
@@ -59,7 +60,7 @@ function agruparEnParrafos(frases) {
 async function obtenerTituloYoutube(videoId) {
   try {
     const res = await fetch(
-      `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`
+      `[https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$](https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$){videoId}&format=json`
     );
     if (res.ok) {
       const data = await res.json();
@@ -70,16 +71,18 @@ async function obtenerTituloYoutube(videoId) {
   }
   return `Vídeo de YouTube (${videoId})`;
 }
+
 async function extraerTranscripcionYoutube(videoId) {
   const tituloSugerido = await obtenerTituloYoutube(videoId);
   const errores = [];
 
-  // VÍA 0 (Prioritaria en Vercel): Supadata API forzando primero español (&lang=es)
-  if (process.env.SUPADATA_API_KEY) {
-    for (const langParam of ["&lang=es", ""]) {
+  // VÍA 0 (Prioritaria en Vercel): Supadata API
+  const cfgSupa = CONFIG_MODELOS.transcripcion.supadata;
+  if (cfgSupa.activo && process.env.SUPADATA_API_KEY) {
+    for (const langParam of cfgSupa.idiomasPreferidos) {
       try {
         const resSupa = await fetch(
-          `https://api.supadata.ai/v1/youtube/transcript?url=https://www.youtube.com/watch?v=${videoId}&text=true${langParam}`,
+          `${cfgSupa.urlBase}?url=[https://www.youtube.com/watch?v=$](https://www.youtube.com/watch?v=$){videoId}&text=true${langParam}`,
           {
             headers: { "x-api-key": process.env.SUPADATA_API_KEY },
           }
@@ -165,7 +168,7 @@ async function extraerTranscripcionYoutube(videoId) {
 
   // VÍA 3: Extracción directa desde el HTML embebido
   try {
-    const resEmbed = await fetch(`https://www.youtube.com/embed/${videoId}`, {
+    const resEmbed = await fetch(`[https://www.youtube.com/embed/$](https://www.youtube.com/embed/$){videoId}`, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -208,39 +211,10 @@ async function extraerTranscripcionYoutube(videoId) {
   };
 }
 
-async function transcribirBlobConGroq(blob, nombreArchivo) {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    throw new Error("Falta GROQ_API_KEY para transcribir archivos de audio/vídeo.");
-  }
-
-  if (blob.size > 24 * 1024 * 1024) {
-    throw new Error("El archivo supera el límite de 24 MB permitido para transcripción.");
-  }
-
-  const fd = new FormData();
-  fd.append("file", blob, nombreArchivo);
-  fd.append("model", "whisper-large-v3-turbo");
-  fd.append("language", "es");
-  fd.append("response_format", "verbose_json");
-
-  const resWhisper = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: fd,
-  });
-
-  if (!resWhisper.ok) {
-    const errTxt = await resWhisper.text();
-    throw new Error(`Error al transcribir (${resWhisper.status}): ${errTxt}`);
-  }
-
-  const data = await resWhisper.json();
-  const segmentos = Array.isArray(data.segments)
-    ? data.segments.map((s) => s.text || "")
-    : [data.text || ""];
-
+async function procesarTranscripcionArchivo(blob, nombreArchivo) {
+  const segmentos = await transcribirAudioCascada(blob, nombreArchivo);
   const transcripcion = agruparEnParrafos(segmentos);
+
   if (transcripcion.length < 20) {
     throw new Error("No se detectó voz suficiente en el archivo de audio/vídeo.");
   }
@@ -270,7 +244,10 @@ export async function POST(request) {
       const esVideo =
         archivo.type?.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv)$/i.test(nombre);
 
-      const { tituloSugerido, transcripcion } = await transcribirBlobConGroq(archivo, nombre);
+      const { tituloSugerido, transcripcion } = await procesarTranscripcionArchivo(
+        archivo,
+        nombre
+      );
 
       return NextResponse.json({
         mediaTipo: esVideo ? "video" : "audio",
@@ -295,7 +272,7 @@ export async function POST(request) {
       const { tituloSugerido, transcripcion, aviso } = await extraerTranscripcionYoutube(youtubeId);
       return NextResponse.json({
         mediaTipo: "youtube",
-        mediaEmbedUrl: `https://www.youtube-nocookie.com/embed/${youtubeId}`,
+        mediaEmbedUrl: `[https://www.youtube-nocookie.com/embed/$](https://www.youtube-nocookie.com/embed/$){youtubeId}`,
         tituloSugerido,
         transcripcion,
         aviso: aviso || null,
@@ -314,7 +291,10 @@ export async function POST(request) {
     const blob = new Blob([arrayBuffer], { type: mime });
 
     const esVideoDirecto = /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(urlLimpia);
-    const { tituloSugerido, transcripcion } = await transcribirBlobConGroq(blob, nombreArchivo);
+    const { tituloSugerido, transcripcion } = await procesarTranscripcionArchivo(
+      blob,
+      nombreArchivo
+    );
 
     return NextResponse.json({
       mediaTipo: esVideoDirecto ? "video" : "audio",
