@@ -63,18 +63,119 @@ function contarPalabras(texto) {
   return limpio.split(/\s+/).filter(Boolean).length;
 }
 
-function normalizarResultado(data, numLit, numInf, incluyeResumen) {
+/**
+ * Análisis mecánico objetivo del texto del alumno para evitar que la IA alucine
+ * errores de mayúscula inicial o punto final cuando sí están presentes.
+ */
+function analizarFormaObjetiva(respuestaRaw) {
+  const texto = (respuestaRaw || "").trim();
+  if (!texto) {
+    return {
+      vacia: true,
+      evasiva: false,
+      etiqueta: "RESPUESTA EN BLANCO",
+    };
+  }
+
+  const normalizada = texto
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[.!?¿¡,;:]+$/g, "")
+    .trim();
+
+  const evasivas = [
+    "no se",
+    "no lo se",
+    "ni idea",
+    "no tengo ni idea",
+    "no entiendo",
+    "no lo entiendo",
+    "nada",
+    "asdf",
+    "nose",
+    "nolose",
+  ];
+  const esEvasiva = evasivas.includes(normalizada) || texto.length < 3;
+
+  const primerCaracter = texto.replace(/^[¿¡"«(]+/, "").charAt(0);
+  const empiezaMayuscula =
+    Boolean(primerCaracter) &&
+    primerCaracter === primerCaracter.toUpperCase() &&
+    primerCaracter !== primerCaracter.toLowerCase();
+
+  const terminaPuntuacion = /[.!?…»")]$/.test(texto);
+
+  return {
+    vacia: false,
+    evasiva: esEvasiva,
+    empiezaMayuscula,
+    terminaPuntuacion,
+    etiqueta: [
+      esEvasiva ? "RESPUESTA EVASIVA / SIN CONTENIDO" : "CON CONTENIDO",
+      `Mayúscula inicial: ${empiezaMayuscula ? "SÍ (CORRECTO, PROHIBIDO reclamar mayúscula)" : "NO (falta mayúscula al empezar)"}`,
+      `Punto/signo final: ${terminaPuntuacion ? "SÍ (CORRECTO, PROHIBIDO decir que falta punto final)" : "NO (falta punto final)"}`,
+    ].join(" | "),
+  };
+}
+
+function sanitizarConsejoRedaccion(consejo, analisis) {
+  let texto = (consejo || "").trim();
+  if (!texto) {
+    return "Revisa la ortografía, la acentuación y la claridad de tu oración.";
+  }
+
+  if (analisis?.terminaPuntuacion) {
+    texto = texto
+      .replace(
+        /[^.!?]*\b(punto final|terminar con (un |su correspondiente )?punto|falta (el )?punto|pon(er)? (un )?punto)\b[^.!?]*[.!?]?/gi,
+        ""
+      )
+      .trim();
+  }
+
+  if (analisis?.empiezaMayuscula) {
+    texto = texto
+      .replace(
+        /[^.!?]*\b(mayúscula inicial|empezar con mayúscula|comenzar con mayúscula|falta (la )?mayúscula)\b[^.!?]*[.!?]?/gi,
+        ""
+      )
+      .trim();
+  }
+
+  return (
+    texto ||
+    (analisis?.evasiva
+      ? "Cuando redactes tu respuesta con la información del texto, recuerda cuidar las tildes y la construcción de la oración."
+      : "La puntuación y la mayúscula inicial son correctas; procura ampliar la explicación con vocabulario preciso del texto.")
+  );
+}
+
+function normalizarResultado(
+  data,
+  analisisLit,
+  analisisInf,
+  analisisRes,
+  incluyeResumen
+) {
   if (!data) return null;
 
   const fallback = NIVELES_VALIDOS.includes(data.nivel_global)
     ? data.nivel_global
     : "Bajamente Conseguido";
 
-  const normalizarItem = (item) => {
-    const comp = NIVELES_VALIDOS.includes(item?.nivel_comprension)
+  const normalizarItem = (item, analisis) => {
+    const forzarNoConseguido = Boolean(analisis?.vacia || analisis?.evasiva);
+
+    const comp = forzarNoConseguido
+      ? "No conseguido"
+      : NIVELES_VALIDOS.includes(item?.nivel_comprension)
       ? item.nivel_comprension
       : "No conseguido";
-    const expr = NIVELES_VALIDOS.includes(item?.nivel_expresion)
+
+    const expr = forzarNoConseguido
+      ? "No conseguido"
+      : NIVELES_VALIDOS.includes(item?.nivel_expresion)
       ? item.nivel_expresion
       : "No conseguido";
 
@@ -82,7 +183,9 @@ function normalizarResultado(data, numLit, numInf, incluyeResumen) {
       nivel_comprension: comp,
       nivel_expresion: expr,
       nivel_media: calcularMediaNiveles(comp, expr),
-      estado: ["Correcta", "Parcial", "A mejorar"].includes(item?.estado)
+      estado: forzarNoConseguido
+        ? "A mejorar"
+        : ["Correcta", "Parcial", "A mejorar"].includes(item?.estado)
         ? item.estado
         : comp === "Conseguido" || comp === "Altamente Conseguido"
         ? "Correcta"
@@ -90,31 +193,43 @@ function normalizarResultado(data, numLit, numInf, incluyeResumen) {
       pista_comprension:
         (item?.pista_comprension || "").trim() ||
         "Relee con atención el fragmento del texto relacionado con la pregunta y compáralo con lo que has escrito.",
-      consejo_redaccion:
-        (item?.consejo_redaccion || "").trim() ||
-        "Redacta una oración completa empezando con mayúscula, revisa las tildes y termina con punto.",
+      consejo_redaccion: sanitizarConsejoRedaccion(item?.consejo_redaccion, analisis),
     };
   };
 
-  const compGlobal = NIVELES_VALIDOS.includes(data.nivel_comprension_global)
-    ? data.nivel_comprension_global
-    : fallback;
-  const exprGlobal = NIVELES_VALIDOS.includes(data.nivel_expresion_global)
-    ? data.nivel_expresion_global
-    : fallback;
-
-  // Garantizar alineación exacta 1 a 1 con las preguntas enviadas
   const litRaw = Array.isArray(data.correcciones_literales) ? data.correcciones_literales : [];
   const infRaw = Array.isArray(data.correcciones_inferenciales)
     ? data.correcciones_inferenciales
     : [];
 
-  const correcciones_literales = Array.from({ length: numLit }, (_, i) =>
-    normalizarItem(litRaw[i])
+  const correcciones_literales = analisisLit.map((analisis, i) =>
+    normalizarItem(litRaw[i], analisis)
   );
-  const correcciones_inferenciales = Array.from({ length: numInf }, (_, i) =>
-    normalizarItem(infRaw[i])
+  const correcciones_inferenciales = analisisInf.map((analisis, i) =>
+    normalizarItem(infRaw[i], analisis)
   );
+  const correccion_resumen =
+    incluyeResumen && data.correccion_resumen
+      ? normalizarItem(data.correccion_resumen, analisisRes)
+      : null;
+
+  const todosEvasivos =
+    [...analisisLit, ...analisisInf, ...(incluyeResumen && analisisRes ? [analisisRes] : [])]
+      .length > 0 &&
+    [...analisisLit, ...analisisInf, ...(incluyeResumen && analisisRes ? [analisisRes] : [])].every(
+      (a) => a.vacia || a.evasiva
+    );
+
+  const compGlobal = todosEvasivos
+    ? "No conseguido"
+    : NIVELES_VALIDOS.includes(data.nivel_comprension_global)
+    ? data.nivel_comprension_global
+    : fallback;
+  const exprGlobal = todosEvasivos
+    ? "No conseguido"
+    : NIVELES_VALIDOS.includes(data.nivel_expresion_global)
+    ? data.nivel_expresion_global
+    : fallback;
 
   return {
     nivel_comprension_global: compGlobal,
@@ -125,15 +240,12 @@ function normalizarResultado(data, numLit, numInf, incluyeResumen) {
       "Revisa las indicaciones de cada apartado para mejorar tanto la comprensión del texto como tu expresión escrita.",
     correcciones_literales,
     correcciones_inferenciales,
-    correccion_resumen:
-      incluyeResumen && data.correccion_resumen
-        ? normalizarItem(data.correccion_resumen)
-        : null,
+    correccion_resumen,
   };
 }
 
 function construirSystemPrompt(numLit, numInf, incluyeResumen) {
-  const ejemploItem = `{"nivel_comprension":"Conseguido","nivel_expresion":"Bajamente Conseguido","estado":"Parcial","pista_comprension":"En tu respuesta mencionas bien X, pero te falta explicar Y según el texto.","consejo_redaccion":"Empieza con mayúscula, revisa la tilde en 'además' y cierra la oración con punto."}`;
+  const ejemploItem = `{"nivel_comprension":"Conseguido","nivel_expresion":"Bajamente Conseguido","estado":"Parcial","pista_comprension":"En tu respuesta mencionas bien X, pero te falta explicar Y según el texto.","consejo_redaccion":"Revisa la tilde en 'además' y enlaza mejor las ideas con un conector."}`;
 
   const ejemploLit =
     numLit > 0 ? Array.from({ length: numLit }, () => ejemploItem).join(",") : "";
@@ -144,18 +256,21 @@ function construirSystemPrompt(numLit, numInf, incluyeResumen) {
     : `,"correccion_resumen":null`;
 
   return `Eres un ENTRENADOR PERSONAL DE COMPETENCIA LINGÜÍSTICA (Comprensión y Expresión Escrita) del IESO Sierra la Mesta (Extremadura).
-Tu función es evaluar con rigor y coherencia pedagógica la respuesta real del alumno/a frente al texto y a la respuesta modelo, SIN revelar nunca la solución literal ni redactar por él/ella.
+Tu función es evaluar con rigor y exactitud verificable la respuesta real del alumno/a frente al texto y a la respuesta modelo, SIN revelar nunca la solución literal ni redactar por él/ella.
 
-REGLAS ESTRICTAS DE COHERENCIA Y EVALUACIÓN:
-1. Evalúa EXCLUSIVAMENTE lo que el alumno/a ha escrito. No inventes contenido que no esté en su respuesta ni des por buena una respuesta vacía, evasiva ("no sé", "asdf"), copiada sin sentido o incorrecta respecto al texto.
-2. Si la respuesta está en blanco o no responde a lo preguntado, pon "No conseguido" en ambos indicadores.
+REGLAS ESTRICTAS DE VERIFICACIÓN (CERO ALUCINACIONES):
+1. Cada pregunta incluye una línea "[Verificación formal automática]". OBEDÉCELA AL 100%:
+   - Si dice "Punto/signo final: SÍ", TIENES PROHIBIDO decir que falta el punto final.
+   - Si dice "Mayúscula inicial: SÍ", TIENES PROHIBIDO decir que falta mayúscula al empezar.
+   - Señala ÚNICAMENTE errores reales que existan literalmente en la cadena escrita por el alumno/a (por ejemplo, una palabra concreta sin tilde como 'se' en lugar de 'sé', una falta de ortografía real o una frase incompleta).
+2. Si la respuesta está en blanco o es evasiva ("no sé", "no lo se", "ni idea", "asdf"), DEBES poner "No conseguido" tanto en "nivel_comprension" como en "nivel_expresion".
 3. Evalúa por separado:
    - "nivel_comprension": fidelidad, exactitud y profundidad respecto a la información del texto y la respuesta modelo.
-   - "nivel_expresion": ortografía (b/v, h, g/j), tildes, mayúscula inicial, punto final, concordancia gramatical y construcción de oración completa. Si hay faltas graves o falta punto/mayúscula, NO puede ser "Altamente Conseguido".
+   - "nivel_expresion": ortografía real, tildes reales, mayúscula inicial, puntuación final, concordancia gramatical y construcción de oración completa.
 4. Usa SOLO estos 4 niveles exactos: "No conseguido", "Bajamente Conseguido", "Conseguido", "Altamente Conseguido".
 5. Usa SOLO estos 3 valores en "estado": "Correcta", "Parcial" o "A mejorar".
 6. En "pista_comprension" (2-3 frases): refiere brevemente lo que el alumno escribió, indica qué acierta o qué idea le falta y dale una pista concreta para localizarlo o deducirlo en el texto, SIN dar la respuesta hecha.
-7. En "consejo_redaccion" (1-2 frases): señala errores concretos de su propia frase (tildes, mayúsculas, puntuación, repeticiones o sintaxis) y cómo mejorarla.
+7. En "consejo_redaccion" (1-2 frases): comenta solo aspectos reales de la redacción del alumno/a sin inventar fallos inexistentes.
 8. CARDINALIDAD OBLIGATORIA:
    - "correcciones_literales" DEBE tener EXACTAMENTE ${numLit} elemento(s)${numLit === 0 ? " (array vacío [])" : ""}.
    - "correcciones_inferenciales" DEBE tener EXACTAMENTE ${numInf} elemento(s)${numInf === 0 ? " (array vacío [])" : ""}.
@@ -199,24 +314,35 @@ export async function POST(request) {
       }
     }
 
+    const analisisLit = preguntas_literales.map((_, i) =>
+      analizarFormaObjetiva(respuestasAlumnoLiterales?.[i])
+    );
+    const analisisInf = preguntas_inferenciales.map((_, i) =>
+      analizarFormaObjetiva(respuestasAlumnoInferenciales?.[i])
+    );
+    const analisisRes = requiereResumen
+      ? analizarFormaObjetiva(respuestaAlumnoResumen)
+      : null;
+
     const bloqueLiterales = preguntas_literales
       .map(
         (p, i) =>
-          `L${i + 1}. Pregunta: "${p.pregunta}"\n   Respuesta modelo (NO REVELAR): "${p.respuesta}"\n   Respuesta escrita por el alumno/a: "${(respuestasAlumnoLiterales?.[i] || "").trim() || "(En blanco)"}"`
+          `L${i + 1}. Pregunta: "${p.pregunta}"\n   Respuesta modelo (NO REVELAR): "${p.respuesta}"\n   Respuesta escrita por el alumno/a: "${(respuestasAlumnoLiterales?.[i] || "").trim() || "(En blanco)"}"\n   [Verificación formal automática]: ${analisisLit[i].etiqueta}`
       )
       .join("\n\n");
 
     const bloqueInferenciales = preguntas_inferenciales
       .map(
         (p, i) =>
-          `I${i + 1}. Pregunta: "${p.pregunta}"\n   Respuesta modelo (NO REVELAR): "${p.respuesta}"\n   Respuesta escrita por el alumno/a: "${(respuestasAlumnoInferenciales?.[i] || "").trim() || "(En blanco)"}"`
+          `I${i + 1}. Pregunta: "${p.pregunta}"\n   Respuesta modelo (NO REVELAR): "${p.respuesta}"\n   Respuesta escrita por el alumno/a: "${(respuestasAlumnoInferenciales?.[i] || "").trim() || "(En blanco)"}"\n   [Verificación formal automática]: ${analisisInf[i].etiqueta}`
       )
       .join("\n\n");
 
     const bloqueResumen = requiereResumen
       ? `\n--- RESUMEN (MÍN. ${minPalabras} PALABRAS) ---\n` +
         (resumenModelo ? `Resumen modelo (NO REVELAR): "${resumenModelo}"\n` : "") +
-        `Resumen escrito por el alumno/a (${contarPalabras(respuestaAlumnoResumen)} palabras): "${respuestaAlumnoResumen.trim()}"`
+        `Resumen escrito por el alumno/a (${contarPalabras(respuestaAlumnoResumen)} palabras): "${respuestaAlumnoResumen.trim()}"\n` +
+        `[Verificación formal automática]: ${analisisRes.etiqueta}`
       : "";
 
     const promptCompleto = `
@@ -244,7 +370,7 @@ ${bloqueInferenciales ? `\n--- INFERENCIALES (${numInf}) ---\n${bloqueInferencia
       promptCompleto,
       promptLigero,
       esquemaGoogle: ESQUEMA_CORRECCION,
-      temperatura: 0.15,
+      temperatura: 0.1,
       validar: (data) => {
         if (!NIVELES_VALIDOS.includes(data?.nivel_global)) return false;
         const litOk =
@@ -269,7 +395,13 @@ ${bloqueInferenciales ? `\n--- INFERENCIALES (${numInf}) ---\n${bloqueInferencia
     }
 
     return NextResponse.json(
-      normalizarResultado(resultadoBruto, numLit, numInf, requiereResumen)
+      normalizarResultado(
+        resultadoBruto,
+        analisisLit,
+        analisisInf,
+        analisisRes,
+        requiereResumen
+      )
     );
   } catch (error) {
     console.error("❌ [corregir-lectura] Error:", error);
