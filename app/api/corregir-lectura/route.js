@@ -324,6 +324,39 @@ export async function POST(request) {
       ? analizarFormaObjetiva(respuestaAlumnoResumen)
       : null;
 
+    // Atajo inmediato: si todas las respuestas enviadas están vacías o son evasivas,
+    // respondemos sin gastar cuota de ningún proveedor de IA.
+    const todosAnalisis = [
+      ...analisisLit,
+      ...analisisInf,
+      ...(analisisRes ? [analisisRes] : []),
+    ];
+
+    if (todosAnalisis.length > 0 && todosAnalisis.every((a) => a.vacia || a.evasiva)) {
+      const crearItemVacio = (analisis) => ({
+        nivel_comprension: "No conseguido",
+        nivel_expresion: "No conseguido",
+        nivel_media: "No conseguido",
+        estado: "A mejorar",
+        pista_comprension: analisis.vacia
+          ? "No has escrito ninguna respuesta. Vuelve a leer el texto con atención para localizar la información que se pide."
+          : "Has escrito una respuesta evasiva sin contenido del texto. Relee el fragmento relacionado con la pregunta e inténtalo con tus propias palabras.",
+        consejo_redaccion:
+          "Redacta una oración completa empezando con mayúscula inicial, cuidando las tildes y terminando con punto.",
+      });
+
+      return NextResponse.json({
+        nivel_comprension_global: "No conseguido",
+        nivel_expresion_global: "No conseguido",
+        nivel_global: "No conseguido",
+        comentario_general:
+          "Aún no hay respuestas con contenido del texto para evaluar. Relee la lectura con calma y completa cada pregunta.",
+        correcciones_literales: analisisLit.map(crearItemVacio),
+        correcciones_inferenciales: analisisInf.map(crearItemVacio),
+        correccion_resumen: analisisRes ? crearItemVacio(analisisRes) : null,
+      });
+    }
+
     const bloqueLiterales = preguntas_literales
       .map(
         (p, i) =>

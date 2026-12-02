@@ -2,7 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 
 /**
  * Permite poner varias claves separadas por comas en .env.local / Vercel:
- * Ej: GEMINI_API_KEY=AIzaSy...,AIzaSy...
+ * Ej: GEMINI_API_KEY=AIzaSy...,AIzaSy...,AIzaSy...
  */
 function obtenerClaves(nombreEnv) {
   const raw = process.env[nombreEnv] || "";
@@ -10,11 +10,6 @@ function obtenerClaves(nombreEnv) {
     .split(",")
     .map((k) => k.trim())
     .filter(Boolean);
-}
-
-function elegirAleatorio(lista) {
-  if (!lista || lista.length === 0) return null;
-  return lista[Math.floor(Math.random() * lista.length)];
 }
 
 function barajar(lista) {
@@ -28,22 +23,34 @@ function barajar(lista) {
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * ============================================================================
- * CONFIGURACIÓN CENTRALIZADA DE MODELOS Y PROVEEDORES DE IA
- * ============================================================================
- */
+// Circuit breaker en memoria para no perder tiempo reintentando claves/modelos en 429
+const clavesEnPausa = new Map();
+
+function estaEnPausa(id) {
+  const hasta = clavesEnPausa.get(id);
+  if (!hasta) return false;
+  if (Date.now() > hasta) {
+    clavesEnPausa.delete(id);
+    return false;
+  }
+  return true;
+}
+
+function pausarClave(id, segundos = 65) {
+  clavesEnPausa.set(id, Date.now() + segundos * 1000);
+}
+
 export const CONFIG_MODELOS = {
   presupuestoGlobalMs: {
     generar: 48000,
-    corregir: 35000,
+    corregir: 32000,
   },
 
   google: {
     activo: true,
     timeoutMs: {
       generar: 12000,
-      corregir: 8000,
+      corregir: 7000,
     },
     modelos: [
       { id: "gemini-3.5-flash-lite", esLite: true },
@@ -56,9 +63,9 @@ export const CONFIG_MODELOS = {
       nombre: "Groq",
       envKey: "GROQ_API_KEY",
       activo: true,
-      timeoutMs: { generar: 10000, corregir: 7000 },
+      timeoutMs: { generar: 10000, corregir: 6500 },
       url: ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/"),
-      maxTokens: { generar: 2200, corregir: 1100 },
+      maxTokens: { generar: 2200, corregir: 1000 },
       modelos: [
         { id: "openai/gpt-oss-120b", soportaJsonMode: false },
         { id: "openai/gpt-oss-20b", soportaJsonMode: false },
@@ -67,7 +74,7 @@ export const CONFIG_MODELOS = {
     {
       nombre: "Mistral",
       envKey: "MISTRAL_API_KEY",
-      activo: false, // Devuelve 402 (sin plan gratuito activo)
+      activo: false,
       timeoutMs: { generar: 10000, corregir: 7000 },
       url: ["https:/", "api.mistral.ai", "v1", "chat", "completions"].join("/"),
       maxTokens: { generar: 2200, corregir: 1000 },
@@ -80,13 +87,13 @@ export const CONFIG_MODELOS = {
       nombre: "OpenRouter",
       envKey: "OPENROUTER_API_KEY",
       activo: true,
-      timeoutMs: { generar: 18000, corregir: 14000 },
+      timeoutMs: { generar: 18000, corregir: 13000 },
       url: ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/"),
       headersExtra: {
         "HTTP-Referer": ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
         "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
       },
-      maxTokens: { generar: 3500, corregir: 1300 },
+      maxTokens: { generar: 3500, corregir: 1200 },
       modelos: [
         { id: "openrouter/free", soportaJsonMode: false },
         { id: "openrouter/free", soportaJsonMode: false },
@@ -143,8 +150,12 @@ async function intentarGoogle({
   const clavesGoogle = obtenerClaves("GEMINI_API_KEY");
   if (!CONFIG_MODELOS.google.activo || clavesGoogle.length === 0) return null;
 
-  const timeoutBase = CONFIG_MODELOS.google.timeoutMs[tarea] || 8000;
-  const clavesOrdenadas = barajar(clavesGoogle).slice(0, 2);
+  const timeoutBase = CONFIG_MODELOS.google.timeoutMs[tarea] || 7000;
+  // Filtrar claves que no estén pausadas por 429 y probar hasta 3 distintas
+  const disponibles = barajar(clavesGoogle).filter(
+    (k) => !estaEnPausa(`google:${k}`)
+  );
+  const clavesOrdenadas = (disponibles.length > 0 ? disponibles : barajar(clavesGoogle)).slice(0, 3);
 
   const lites = CONFIG_MODELOS.google.modelos.filter((m) => m.esLite);
   const estandar = CONFIG_MODELOS.google.modelos.filter((m) => !m.esLite);
@@ -157,10 +168,13 @@ async function intentarGoogle({
     const ai = new GoogleGenAI({ apiKey });
 
     for (const modelo of modelosOrdenados) {
-      const restante = deadline - Date.now();
-      if (restante < 3000) return null;
+      const idCombo = `google:${apiKey}:${modelo.id}`;
+      if (estaEnPausa(idCombo)) continue;
 
-      const timeoutMs = Math.min(timeoutBase, restante - 500);
+      const restante = deadline - Date.now();
+      if (restante < 2500) return null;
+
+      const timeoutMs = Math.min(timeoutBase, restante - 400);
 
       try {
         const promesa = ai.models.generateContent({
@@ -188,9 +202,14 @@ async function intentarGoogle({
           console.log(`✅ [${tarea}] Éxito con Google: ${modelo.id}`);
           return parsed;
         }
-        console.warn(`⚠️ [${tarea}] Google ${modelo.id} no pasó validación.`);
       } catch (err) {
-        console.warn(`⚠️ [${tarea}] Saltando Google ${modelo.id}: ${err.message}`);
+        const msg = err.message || "";
+        console.warn(`⚠️ [${tarea}] Saltando Google ${modelo.id}: ${msg.slice(0, 120)}`);
+        if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
+          // Si es cuota diaria agotada, pausar 10 minutos; si es por minuto, 65s
+          const esDiaria = msg.toLowerCase().includes("per day") || msg.toLowerCase().includes("daily");
+          pausarClave(idCombo, esDiaria ? 600 : 65);
+        }
       }
     }
   }
@@ -210,87 +229,94 @@ async function intentarProveedorOpenAI({
   const claves = obtenerClaves(proveedor.envKey);
   if (!proveedor.activo || claves.length === 0) return null;
 
-  const maxTokens = proveedor.maxTokens[tarea] || 1100;
-  const timeoutBase = proveedor.timeoutMs?.[tarea] || 10000;
-  const apiKey = elegirAleatorio(claves);
+  const maxTokens = proveedor.maxTokens[tarea] || 1000;
+  const timeoutBase = proveedor.timeoutMs?.[tarea] || 9000;
 
-  const modelosOrdenados =
-    tarea === "corregir" && proveedor.nombre !== "OpenRouter"
-      ? barajar(proveedor.modelos)
-      : proveedor.modelos;
+  // Rotar por TODAS las claves disponibles del proveedor que no estén pausadas
+  const clavesActivas = barajar(claves).filter(
+    (k) => !estaEnPausa(`${proveedor.nombre}:${k}`)
+  );
+  const clavesAProbar = clavesActivas.length > 0 ? clavesActivas : barajar(claves).slice(0, 1);
 
-  for (const modelo of modelosOrdenados) {
-    const restante = deadline - Date.now();
-    if (restante < 3000) return null;
+  for (const apiKey of clavesAProbar) {
+    const modelosOrdenados =
+      tarea === "corregir" && proveedor.nombre !== "OpenRouter"
+        ? barajar(proveedor.modelos)
+        : proveedor.modelos;
 
-    const timeoutMs = Math.min(timeoutBase, restante - 500);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    for (const modelo of modelosOrdenados) {
+      const restante = deadline - Date.now();
+      if (restante < 2500) return null;
 
-    try {
-      const payload = {
-        model: modelo.id,
-        temperature: temperatura,
-        max_tokens: maxTokens,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: promptExterno },
-        ],
-      };
+      const timeoutMs = Math.min(timeoutBase, restante - 400);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-      if (modelo.soportaJsonMode) {
-        payload.response_format = { type: "json_object" };
-      }
+      try {
+        const payload = {
+          model: modelo.id,
+          temperature: temperatura,
+          max_tokens: maxTokens,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: promptExterno },
+          ],
+        };
 
-      const res = await fetch(proveedor.url, {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-          ...(proveedor.headersExtra || {}),
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const msg = data?.choices?.[0]?.message || {};
-        const content = msg.content || msg.reasoning || "";
-        const parsed = parsearJsonSeguro(content);
-        if (validar(parsed)) {
-          console.log(
-            `✅ [${tarea}] Éxito con ${proveedor.nombre}: ${data.model || modelo.id}`
-          );
-          return parsed;
+        if (modelo.soportaJsonMode) {
+          payload.response_format = { type: "json_object" };
         }
-        console.warn(
-          `⚠️ [${tarea}] ${proveedor.nombre} ${modelo.id} no pasó validación.`
-        );
-      } else {
-        const errBody = await res.text().catch(() => "");
-        console.warn(
-          `⚠️ [${tarea}] Saltando ${proveedor.nombre} ${modelo.id} (${res.status}): ${errBody.slice(0, 140)}`
-        );
-        if (res.status === 402 || res.status === 401 || res.status === 429) break;
+
+        const res = await fetch(proveedor.url, {
+          method: "POST",
+          signal: controller.signal,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+            ...(proveedor.headersExtra || {}),
+          },
+          body: JSON.stringify(payload),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          const msg = data?.choices?.[0]?.message || {};
+          const content = msg.content || msg.reasoning || "";
+          const parsed = parsearJsonSeguro(content);
+          if (validar(parsed)) {
+            console.log(
+              `✅ [${tarea}] Éxito con ${proveedor.nombre}: ${data.model || modelo.id}`
+            );
+            return parsed;
+          }
+        } else {
+          console.warn(
+            `⚠️ [${tarea}] Saltando ${proveedor.nombre} ${modelo.id} (${res.status})`
+          );
+          if (res.status === 429) {
+            pausarClave(`${proveedor.nombre}:${apiKey}`, 65);
+            break; // Pasar a la siguiente clave API de este proveedor
+          }
+          if (res.status === 402 || res.status === 401) {
+            pausarClave(`${proveedor.nombre}:${apiKey}`, 900);
+            break;
+          }
+        }
+      } catch (err) {
+        const msgErr =
+          err.name === "AbortError"
+            ? `Timeout (${(timeoutMs / 1000).toFixed(1)}s)`
+            : err.message;
+        console.warn(`⚠️ [${tarea}] Error ${proveedor.nombre} ${modelo.id}: ${msgErr}`);
+      } finally {
+        clearTimeout(timer);
       }
-    } catch (err) {
-      const msgErr =
-        err.name === "AbortError"
-          ? `Timeout (${(timeoutMs / 1000).toFixed(1)}s)`
-          : err.message;
-      console.warn(`⚠️ [${tarea}] Error ${proveedor.nombre} ${modelo.id}: ${msgErr}`);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
   return null;
 }
 
-/**
- * Ejecuta la cascada completa con reparto de carga, escalonado y límite de tiempo global.
- */
 export async function ejecutarCascadaIA({
   tarea,
   systemPrompt,
@@ -300,12 +326,12 @@ export async function ejecutarCascadaIA({
   temperatura = 0.4,
   validar,
 }) {
-  const presupuestoMs = CONFIG_MODELOS.presupuestoGlobalMs[tarea] || 35000;
+  const presupuestoMs = CONFIG_MODELOS.presupuestoGlobalMs[tarea] || 32000;
   const deadline = Date.now() + presupuestoMs;
   const promptExterno = promptLigero || promptCompleto;
 
   if (tarea === "corregir") {
-    await esperar(Math.floor(Math.random() * 600));
+    await esperar(Math.floor(Math.random() * 500));
   }
 
   const proveedoresActivos = CONFIG_MODELOS.proveedoresOpenAI.filter(
@@ -319,20 +345,25 @@ export async function ejecutarCascadaIA({
       ? [...barajar(rapidos), ...(openRouter ? [openRouter] : [])]
       : [...rapidos, ...(openRouter ? [openRouter] : [])];
 
-  // Priorizar Google Gemini (gemini-3.5-flash-lite) primero siempre
-  const resGoogle = await intentarGoogle({
-    tarea,
-    systemPrompt,
-    promptCompleto,
-    esquemaGoogle,
-    temperatura,
-    validar,
-    deadline,
-  });
-  if (resGoogle) return resGoogle;
+  // En corrección, repartir el tráfico 50/50 entre Google y Groq para duplicar la capacidad por minuto del aula
+  const empezarPorGoogle =
+    tarea !== "corregir" || rapidos.length === 0 || Math.random() < 0.5;
+
+  if (empezarPorGoogle) {
+    const resGoogle = await intentarGoogle({
+      tarea,
+      systemPrompt,
+      promptCompleto,
+      esquemaGoogle,
+      temperatura,
+      validar,
+      deadline,
+    });
+    if (resGoogle) return resGoogle;
+  }
 
   for (const proveedor of listaProveedores) {
-    if (Date.now() > deadline - 3000) break;
+    if (Date.now() > deadline - 2500) break;
     const resProv = await intentarProveedorOpenAI({
       proveedor,
       tarea,
@@ -345,12 +376,22 @@ export async function ejecutarCascadaIA({
     if (resProv) return resProv;
   }
 
+  if (!empezarPorGoogle && Date.now() < deadline - 2500) {
+    const resGoogle = await intentarGoogle({
+      tarea,
+      systemPrompt,
+      promptCompleto,
+      esquemaGoogle,
+      temperatura,
+      validar,
+      deadline,
+    });
+    if (resGoogle) return resGoogle;
+  }
+
   return null;
 }
 
-/**
- * Transcribe un archivo/blob de audio o vídeo en cascada usando los modelos Whisper configurados.
- */
 export async function transcribirAudioCascada(blob, nombreArchivo) {
   const cfg = CONFIG_MODELOS.transcripcion.groqWhisper;
   const claves = obtenerClaves("GROQ_API_KEY");
@@ -363,7 +404,7 @@ export async function transcribirAudioCascada(blob, nombreArchivo) {
     throw new Error("El archivo supera el límite de 24 MB permitido para transcripción.");
   }
 
-  const apiKey = elegirAleatorio(claves);
+  const apiKey = barajar(claves)[0];
   let ultimoError = "No se pudo transcribir el archivo.";
 
   for (const modelo of cfg.modelos) {
