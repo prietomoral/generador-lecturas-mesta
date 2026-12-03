@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useState, useRef, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "../lib/supabase";
 
@@ -141,6 +141,17 @@ function VistaAlumnoContenido() {
 
   const [modoSecuencial, setModoSecuencial] = useState(true);
   const [pasoActual, setPasoActual] = useState(0);
+  const bannerSuperadaRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (superada && bannerSuperadaRef.current) {
+      bannerSuperadaRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      bannerSuperadaRef.current.focus({ preventScroll: true });
+    }
+  }, [superada]);
 
   const bloqueoSecuencial = actividad?.bloqueo_secuencial ?? true;
   const sinIntentos = intentos >= MAX_INTENTOS && !superada;
@@ -877,8 +888,8 @@ function VistaAlumnoContenido() {
               Entregas globales: {intentos} / {MAX_INTENTOS}
             </span>
             {superada && (
-              <span className="text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300">
-                🏆 {mediaGlobalActual || "Conseguido"}
+              <span className="text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-emerald-600 text-white border border-emerald-700 shadow-xs">
+                ✅ SUPERADA · {mediaGlobalActual || "Conseguido"}
               </span>
             )}
             {sinIntentos && (
@@ -888,6 +899,82 @@ function VistaAlumnoContenido() {
             )}
           </div>
         </div>
+
+        {/* RECUADRO REMARCADO DE CONFIRMACIÓN DE ENTREGA Y SUPERACIÓN */}
+        {superada && (
+          <div
+            ref={bannerSuperadaRef}
+            tabIndex={-1}
+            role="status"
+            aria-live="polite"
+            className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-4 border-emerald-500 rounded-3xl p-6 sm:p-8 shadow-xl shadow-emerald-900/10 space-y-5 outline-none focus:ring-4 focus:ring-emerald-400/50"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b-2 border-emerald-200 pb-5">
+              <div className="flex items-start sm:items-center gap-4">
+                <div className="w-14 h-14 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-3xl font-black shrink-0 shadow-md">
+                  ✓
+                </div>
+                <div>
+                  <span className="inline-block text-xs font-black uppercase tracking-widest bg-emerald-600 text-white px-3 py-1 rounded-full mb-1.5">
+                    Estado: Entregada y Superada
+                  </span>
+                  <h2 className="text-2xl sm:text-3xl font-black text-emerald-950 tracking-tight">
+                    ¡Actividad completada con éxito!
+                  </h2>
+                  <p className="text-sm font-semibold text-emerald-900 mt-0.5">
+                    Alias: <span className="font-mono font-extrabold">{nombreAlumno}</span> · Código:{" "}
+                    <span className="font-mono font-extrabold">{actividad.codigo}</span> · Entrega{" "}
+                    {intentos} de {MAX_INTENTOS}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white border-2 border-emerald-400 rounded-2xl px-5 py-3 text-center shrink-0 shadow-xs">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
+                  Calificación Final
+                </div>
+                <div className="text-lg sm:text-xl font-black text-emerald-950">
+                  🏆 {mediaGlobalActual || "Conseguido"}
+                </div>
+              </div>
+            </div>
+
+            {evaluacion && (
+              <div className="space-y-4">
+                <p className="text-sm sm:text-base leading-relaxed text-emerald-950 bg-white/80 border border-emerald-200 rounded-2xl p-4 font-medium">
+                  {evaluacion.comentario_general}
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs sm:text-sm font-extrabold">
+                  <div className="bg-white border-2 border-blue-200 rounded-2xl px-4 py-3 flex items-center justify-between text-blue-950">
+                    <span>1. Comprensión:</span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-blue-100 border border-blue-300">
+                      {evaluacion.nivel_comprension_global}
+                    </span>
+                  </div>
+                  <div className="bg-white border-2 border-indigo-200 rounded-2xl px-4 py-3 flex items-center justify-between text-indigo-950">
+                    <span>2. Expresión:</span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 border border-indigo-300">
+                      {evaluacion.nivel_expresion_global}
+                    </span>
+                  </div>
+                  <div className="bg-white border-2 border-emerald-300 rounded-2xl px-4 py-3 flex items-center justify-between text-emerald-950">
+                    <span>Media General:</span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-400">
+                      {mediaGlobalActual}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="bg-emerald-900 text-white rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold flex items-center justify-between gap-2">
+              <span>
+                🔒 Tu entrega ya está registrada para el profesor. Puedes revisar tus respuestas abajo o cerrar esta ventana.
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 bg-white border border-slate-200/90 rounded-3xl p-6 h-fit shadow-sm">
@@ -978,23 +1065,11 @@ function VistaAlumnoContenido() {
               </div>
             )}
 
-            {/* Resultado final global cuando ya se ha realizado la entrega completa */}
-            {evaluacion && (superada || (!bloqueoSecuencial && intentos > 0)) && (
-              <div
-                className={`border-2 rounded-2xl p-5 space-y-3 ${
-                  superada
-                    ? "border-emerald-400 bg-emerald-50/70"
-                    : "border-amber-300 bg-amber-50/60"
-                }`}
-              >
-                <div
-                  className={`font-extrabold text-base sm:text-lg ${
-                    superada ? "text-emerald-950" : "text-amber-950"
-                  }`}
-                >
-                  {superada
-                    ? `🏆 Actividad entregada y superada (Entrega ${intentos} de ${MAX_INTENTOS})`
-                    : `📊 Resultado de tu entrega global (Intento ${intentos} de ${MAX_INTENTOS})`}
+            {/* Resultado de entrega global cuando aún NO está superada */}
+            {evaluacion && !superada && !bloqueoSecuencial && intentos > 0 && (
+              <div className="border-2 rounded-2xl p-5 space-y-3 border-amber-300 bg-amber-50/60">
+                <div className="font-extrabold text-base sm:text-lg text-amber-950">
+                  📊 Resultado de tu entrega global (Intento {intentos} de {MAX_INTENTOS})
                 </div>
                 <p className="text-sm sm:text-base leading-relaxed text-slate-800">
                   {evaluacion.comentario_general}
@@ -1158,9 +1233,15 @@ function VistaAlumnoContenido() {
 
                   {pasoActivoDominado ? (
                     esUltimoPaso ? (
-                      <div className="px-4 py-2.5 rounded-xl bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs sm:text-sm font-extrabold">
-                        ✅ Todos los pasos dominados · Pulsa abajo para entregar
-                      </div>
+                      superada ? (
+                        <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-extrabold shadow-xs">
+                          🏆 Actividad entregada y superada
+                        </div>
+                      ) : (
+                        <div className="px-4 py-2.5 rounded-xl bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs sm:text-sm font-extrabold">
+                          ✅ Todos los pasos dominados · Pulsa abajo para entregar
+                        </div>
+                      )
                     ) : (
                       <button
                         type="button"
