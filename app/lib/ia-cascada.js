@@ -53,12 +53,28 @@ export const CONFIG_MODELOS = {
       corregir: 7000,
     },
     modelos: [
-      { id: "gemini-3.5-flash-lite", esLite: true },
-      { id: "gemini-3.5-flash", esLite: false },
+      { id: "gemini-2.5-flash-lite", esLite: true },
+      { id: "gemini-2.5-flash", esLite: false },
     ],
   },
 
   proveedoresOpenAI: [
+    {
+      nombre: "OpenRouter",
+      envKey: "OPENROUTER_API_KEY",
+      activo: true,
+      timeoutMs: { generar: 18000, corregir: 11000 },
+      url: ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/"),
+      headersExtra: {
+        "HTTP-Referer": ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
+        "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
+      },
+      maxTokens: { generar: 3500, corregir: 1600 },
+      modelos: [
+        { id: "google/gemini-2.5-flash-lite", soportaJsonMode: true },
+        { id: "google/gemini-2.5-flash", soportaJsonMode: true },
+      ],
+    },
     {
       nombre: "Groq",
       envKey: "GROQ_API_KEY",
@@ -81,22 +97,6 @@ export const CONFIG_MODELOS = {
       modelos: [
         { id: "mistral-small-latest", soportaJsonMode: true },
         { id: "open-mistral-nemo", soportaJsonMode: true },
-      ],
-    },
-    {
-      nombre: "OpenRouter",
-      envKey: "OPENROUTER_API_KEY",
-      activo: true,
-      timeoutMs: { generar: 18000, corregir: 13000 },
-      url: ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/"),
-      headersExtra: {
-        "HTTP-Referer": ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
-        "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
-      },
-      maxTokens: { generar: 3500, corregir: 1400 },
-      modelos: [
-        { id: "openrouter/free", soportaJsonMode: false },
-        { id: "openrouter/free", soportaJsonMode: false },
       ],
     },
   ],
@@ -327,25 +327,33 @@ export async function ejecutarCascadaIA({
   const deadline = Date.now() + presupuestoMs;
   const promptExterno = promptLigero || promptCompleto;
 
-  if (tarea === "corregir") {
-    await esperar(Math.floor(Math.random() * 500));
-  }
-
   const proveedoresActivos = CONFIG_MODELOS.proveedoresOpenAI.filter(
     (p) => p.activo && obtenerClaves(p.envKey).length > 0
   );
   const openRouter = proveedoresActivos.find((p) => p.nombre === "OpenRouter");
-  const rapidos = proveedoresActivos.filter((p) => p.nombre !== "OpenRouter");
+  const respaldoOpenAI = proveedoresActivos.filter((p) => p.nombre !== "OpenRouter");
 
-  const listaProveedores =
-    tarea === "corregir"
-      ? [...barajar(rapidos), ...(openRouter ? [openRouter] : [])]
-      : [...rapidos, ...(openRouter ? [openRouter] : [])];
+  // 1. Prioridad absoluta: OpenRouter con saldo prepago (Gemini 2.5 Flash-Lite / Flash)
+  if (openRouter) {
+    const resOR = await intentarProveedorOpenAI({
+      proveedor: openRouter,
+      tarea,
+      systemPrompt,
+      promptExterno,
+      temperatura,
+      validar,
+      deadline,
+    });
+    if (resOR) return resOR;
+  }
 
-  const empezarPorGoogle =
-    tarea !== "corregir" || rapidos.length === 0 || Math.random() < 0.5;
+  // Pequeño jitter solo si hay que caer a capas gratuitas
+  if (tarea === "corregir") {
+    await esperar(Math.floor(Math.random() * 400));
+  }
 
-  if (empezarPorGoogle) {
+  // 2. Respaldo 1: Claves gratuitas directas de Google AI Studio
+  if (Date.now() < deadline - 2500) {
     const resGoogle = await intentarGoogle({
       tarea,
       systemPrompt,
@@ -358,7 +366,8 @@ export async function ejecutarCascadaIA({
     if (resGoogle) return resGoogle;
   }
 
-  for (const proveedor of listaProveedores) {
+  // 3. Respaldo 2: Groq / Mistral
+  for (const proveedor of barajar(respaldoOpenAI)) {
     if (Date.now() > deadline - 2500) break;
     const resProv = await intentarProveedorOpenAI({
       proveedor,
@@ -370,19 +379,6 @@ export async function ejecutarCascadaIA({
       deadline,
     });
     if (resProv) return resProv;
-  }
-
-  if (!empezarPorGoogle && Date.now() < deadline - 2500) {
-    const resGoogle = await intentarGoogle({
-      tarea,
-      systemPrompt,
-      promptCompleto,
-      esquemaGoogle,
-      temperatura,
-      validar,
-      deadline,
-    });
-    if (resGoogle) return resGoogle;
   }
 
   return null;
