@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { supabase } from "../lib/supabase";
 
 const MAX_INTENTOS = 10;
+const MAX_ALIAS_CHARS = 6;
 
 const NIVELES_ESCALA = [
   "No conseguido",
@@ -265,8 +266,9 @@ function VistaAlumnoContenido() {
   const entrarActividad = async (e: React.FormEvent) => {
     e.preventDefault();
     const codLimpio = codigo.trim().toUpperCase();
-    const nomLimpio = nombreAlumno.trim();
+    const nomLimpio = nombreAlumno.replace(/\s+/g, "").trim().slice(0, MAX_ALIAS_CHARS);
     if (!codLimpio || !nomLimpio) return;
+    setNombreAlumno(nomLimpio);
 
     setCargando(true);
     try {
@@ -499,7 +501,7 @@ function VistaAlumnoContenido() {
       await supabase.from("entregas").upsert(
         {
           actividad_codigo: actividad.codigo,
-          nombre_alumno: nombreAlumno.trim(),
+          nombre_alumno: nombreAlumno.trim().slice(0, MAX_ALIAS_CHARS),
           intentos,
           nivel_logro: mediaGlobal,
           nivel_comprension: compGlobal,
@@ -615,7 +617,7 @@ function VistaAlumnoContenido() {
       const { error: errorUpsert } = await supabase.from("entregas").upsert(
         {
           actividad_codigo: actividad.codigo,
-          nombre_alumno: nombreAlumno.trim(),
+          nombre_alumno: nombreAlumno.trim().slice(0, MAX_ALIAS_CHARS),
           intentos: nuevoIntento,
           nivel_logro: mediaGlobal,
           nivel_comprension: compGlobal,
@@ -760,20 +762,30 @@ function VistaAlumnoContenido() {
               />
             </div>
             <div>
-              <label className="block text-sm font-bold text-slate-800 mb-1.5">
-                Tu apodo
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-sm font-bold text-slate-800">
+                  Tu alias (máx. {MAX_ALIAS_CHARS} caracteres)
+                </label>
+                <span className="text-xs font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                  {nombreAlumno.length}/{MAX_ALIAS_CHARS}
+                </span>
+              </div>
               <input
                 type="text"
                 required
-                placeholder="Ej: LectorVeloz24"
+                maxLength={MAX_ALIAS_CHARS}
+                placeholder="Ej: Leo24"
                 value={nombreAlumno}
-                onChange={(e) => setNombreAlumno(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-3 text-base text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
+                onChange={(e) =>
+                  setNombreAlumno(
+                    e.target.value.replace(/\s+/g, "").slice(0, MAX_ALIAS_CHARS)
+                  )
+                }
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-3 text-base font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
               />
               <div className="mt-3 space-y-2">
                 <p className="text-xs font-medium text-amber-950 bg-amber-50 border border-amber-300 rounded-xl px-3.5 py-2.5 leading-relaxed">
-                  🛡️ <strong>Usa solo un alias:</strong> No escribas en ningún caso tu nombre real, apellidos ni datos personales (usa un apodo inventado).
+                  🛡️ <strong>Usa solo un alias corto (máximo {MAX_ALIAS_CHARS} caracteres, sin espacios):</strong> Por protección de datos, no escribas tu nombre real ni tus apellidos. Inventa un código o apodo breve (ej. <em>Alex08</em>, <em>Luna24</em>) y apúntalo por si tienes que volver a entrar.
                 </p>
                 <p className="text-xs font-medium text-indigo-950 bg-indigo-50 border border-indigo-200 rounded-xl px-3.5 py-2.5 leading-relaxed">
                   🧭 <strong>Esto es un entrenamiento, no un examen:</strong> Los consejos y el nivel de logro que te muestre la IA sirven únicamente para ayudarte a mejorar tu comprensión lectora y no cuentan para tu nota.
@@ -815,7 +827,7 @@ function VistaAlumnoContenido() {
               DialectIA · IESO Sierra la Mesta · Programa NEXO (Educalectura-Educalem)
             </div>
             <div className="text-xs sm:text-sm text-slate-600 mb-1">
-              Apodo: <strong className="text-slate-900">{nombreAlumno}</strong> · Código:{" "}
+              Alias: <strong className="font-mono text-slate-900">{nombreAlumno}</strong> · Código:{" "}
               <span className="font-mono font-extrabold text-indigo-950">{actividad.codigo}</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 leading-snug">
