@@ -65,10 +65,10 @@ export const CONFIG_MODELOS = {
       activo: true,
       timeoutMs: { generar: 10000, corregir: 6500 },
       url: ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/"),
-      maxTokens: { generar: 2200, corregir: 1000 },
+      maxTokens: { generar: 2600, corregir: 1600 },
       modelos: [
-        { id: "openai/gpt-oss-120b", soportaJsonMode: false },
-        { id: "openai/gpt-oss-20b", soportaJsonMode: false },
+        { id: "llama-3.3-70b-versatile", soportaJsonMode: true },
+        { id: "llama-3.1-8b-instant", soportaJsonMode: true },
       ],
     },
     {
@@ -93,7 +93,7 @@ export const CONFIG_MODELOS = {
         "HTTP-Referer": ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
         "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
       },
-      maxTokens: { generar: 3500, corregir: 1200 },
+      maxTokens: { generar: 3500, corregir: 1400 },
       modelos: [
         { id: "openrouter/free", soportaJsonMode: false },
         { id: "openrouter/free", soportaJsonMode: false },
@@ -151,7 +151,6 @@ async function intentarGoogle({
   if (!CONFIG_MODELOS.google.activo || clavesGoogle.length === 0) return null;
 
   const timeoutBase = CONFIG_MODELOS.google.timeoutMs[tarea] || 7000;
-  // Filtrar claves que no estén pausadas por 429 y probar hasta 3 distintas
   const disponibles = barajar(clavesGoogle).filter(
     (k) => !estaEnPausa(`google:${k}`)
   );
@@ -206,7 +205,6 @@ async function intentarGoogle({
         const msg = err.message || "";
         console.warn(`⚠️ [${tarea}] Saltando Google ${modelo.id}: ${msg.slice(0, 120)}`);
         if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
-          // Si es cuota diaria agotada, pausar 10 minutos; si es por minuto, 65s
           const esDiaria = msg.toLowerCase().includes("per day") || msg.toLowerCase().includes("daily");
           pausarClave(idCombo, esDiaria ? 600 : 65);
         }
@@ -229,10 +227,9 @@ async function intentarProveedorOpenAI({
   const claves = obtenerClaves(proveedor.envKey);
   if (!proveedor.activo || claves.length === 0) return null;
 
-  const maxTokens = proveedor.maxTokens[tarea] || 1000;
+  const maxTokens = proveedor.maxTokens[tarea] || 1600;
   const timeoutBase = proveedor.timeoutMs?.[tarea] || 9000;
 
-  // Rotar por TODAS las claves disponibles del proveedor que no estén pausadas
   const clavesActivas = barajar(claves).filter(
     (k) => !estaEnPausa(`${proveedor.nombre}:${k}`)
   );
@@ -295,7 +292,7 @@ async function intentarProveedorOpenAI({
           );
           if (res.status === 429) {
             pausarClave(`${proveedor.nombre}:${apiKey}`, 65);
-            break; // Pasar a la siguiente clave API de este proveedor
+            break;
           }
           if (res.status === 402 || res.status === 401) {
             pausarClave(`${proveedor.nombre}:${apiKey}`, 900);
@@ -345,7 +342,6 @@ export async function ejecutarCascadaIA({
       ? [...barajar(rapidos), ...(openRouter ? [openRouter] : [])]
       : [...rapidos, ...(openRouter ? [openRouter] : [])];
 
-  // En corrección, repartir el tráfico 50/50 entre Google y Groq para duplicar la capacidad por minuto del aula
   const empezarPorGoogle =
     tarea !== "corregir" || rapidos.length === 0 || Math.random() < 0.5;
 
