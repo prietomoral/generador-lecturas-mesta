@@ -25,6 +25,68 @@ function calcularMediaNiveles(nivelComp: string, nivelExpr: string): string {
   return NIVELES_ESCALA[mediaIdx] || "No conseguido";
 }
 
+function formatearDuracion(segundosTotales: number): string {
+  const segs = Math.max(1, Math.round(segundosTotales));
+  const min = Math.floor(segs / 60);
+  const rem = segs % 60;
+  if (min === 0) return `${rem} s`;
+  return `${min} min ${rem.toString().padStart(2, "0")} s`;
+}
+
+interface DesglosePuntuacion {
+  total: number; // 0 a 100
+  notaSobre10: string; // ej. "9,2"
+  puntosBase: number;
+  puntosIntentos: number;
+  puntosTiempo: number;
+  tiempoSegundos: number;
+  comprobacionesTotales: number;
+}
+
+function calcularPuntuacionFinal({
+  mediaGlobal,
+  intentosGlobales,
+  comprobacionesPaso,
+  totalPasos,
+  tiempoSegundos,
+}: {
+  mediaGlobal: string;
+  intentosGlobales: number;
+  comprobacionesPaso: number;
+  totalPasos: number;
+  tiempoSegundos: number;
+}): DesglosePuntuacion {
+  // 1. Base por calidad de comprensión y expresión (máx. 70 pts)
+  let puntosBase = 10;
+  if (mediaGlobal === "Altamente Conseguido") puntosBase = 70;
+  else if (mediaGlobal === "Conseguido") puntosBase = 60;
+  else if (mediaGlobal === "Bajamente Conseguido") puntosBase = 35;
+
+  // 2. Precisión según intentos y revisiones (máx. 15 pts; hacerlo a la primera da los 15 pts completos)
+  const entregasExtra = Math.max(0, intentosGlobales - 1);
+  const revisionesExtra = Math.max(0, comprobacionesPaso - Math.max(1, totalPasos));
+  const penalizacionIntentos = entregasExtra * 4 + revisionesExtra * 2;
+  const puntosIntentos = Math.max(0, 15 - penalizacionIntentos);
+
+  // 3. Ritmo de trabajo progresivo según minutos empleados (máx. 15 pts; -1 pt por cada minuto a partir del 5º)
+  const minutos = tiempoSegundos / 60;
+  const minutosExtra = Math.max(0, Math.floor(minutos - 5));
+  const puntosTiempo = Math.max(0, 15 - minutosExtra);
+
+  const total = Math.min(100, Math.max(0, puntosBase + puntosIntentos + puntosTiempo));
+  const notaSobre10 = (total / 10).toFixed(1).replace(".", ",");
+
+  return {
+    total,
+    notaSobre10,
+    puntosBase,
+    puntosIntentos,
+    puntosTiempo,
+    tiempoSegundos: Math.max(1, Math.round(tiempoSegundos)),
+    comprobacionesTotales: comprobacionesPaso + intentosGlobales,
+  };
+}
+
 function calcularNivelGlobalActividad(
   totalLiterales: number,
   totalInferenciales: number,
@@ -109,6 +171,12 @@ interface ResultadoCorreccion {
     total: number;
     paso_actual_etiqueta: string;
   };
+  metricas_alumno?: {
+    tiempo_segundos: number;
+    comprobaciones_paso: number;
+    completado_en?: string;
+    puntuacion?: DesglosePuntuacion;
+  };
 }
 
 type PasoSecuencial =
@@ -132,6 +200,9 @@ function VistaAlumnoContenido() {
   const [respResumen, setRespResumen] = useState("");
   const [evaluacion, setEvaluacion] = useState<ResultadoCorreccion | null>(null);
   const [intentos, setIntentos] = useState(0);
+  const [comprobacionesPaso, setComprobacionesPaso] = useState(0);
+  const [tiempoBaseSegundos, setTiempoBaseSegundos] = useState(0);
+  const [segundosSesion, setSegundosSesion] = useState(0);
   const [superada, setSuperada] = useState(false);
   const [cargando, setCargando] = useState(false);
   const [corrigiendoPaso, setCorrigiendoPaso] = useState(false);
@@ -143,6 +214,102 @@ function VistaAlumnoContenido() {
   const [pasoActual, setPasoActual] = useState(0);
   const bannerSuperadaRef = useRef<HTMLDivElement | null>(null);
 
+  // Referencia actualizada para guardar el tiempo acumulado si el alumno cierra o recarga la pestaña
+  const estadoTiempoRef = useRef({
+    actividadCodigo: "",
+    nombreAlumno: "",
+    tiempoTotal: 0,
+    comprobacionesPaso: 0,
+    superada: false,
+    evaluacion: null as ResultadoCorreccion | null,
+  });
+
+  const bloqueoSecuencial = actividad?.bloqueo_secuencial ?? true;
+  const sinIntentos = intentos >= MAX_INTENTOS && !superada;
+  const bloqueado = superada || sinIntentos;
+  const ocupado = corrigiendoPaso || enviandoGlobal;
+
+  useEffect(() => {
+    estadoTiempoRef.current = {
+      actividadCodigo: actividad?.codigo || "",
+      nombreAlumno: nombreAlumno.trim().slice(0, MAX_ALIAS_CHARS),
+      tiempoTotal: tiempoBaseSegundos + segundosSesion,
+      comprobacionesPaso,
+      superada,
+      evaluacion,
+    };
+  }, [actividad, nombreAlumno, tiempoBaseSegundos, segundosSesion, comprobacionesPaso, superada, evaluacion]);
+
+  // Cronómetro puro en segundos: se pausa automáticamente mientras la IA está corrigiendo (ocupado)
+  useEffect(() => {
+    if (!actividad || bloqueado || ocupado) return;
+    const intervalo = setInterval(() => {
+      setSegundosSesion((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(intervalo);
+  }, [actividad, bloqueado, ocupado]);
+
+  // Persiste el tiempo acumulado en Supabase si el alumno sale de la pestaña antes de terminar
+  useEffect(() => {
+    if (!actividad || bloqueado) return;
+
+    const guardarTiempoEnProgreso = async () => {
+      const snap = estadoTiempoRef.current;
+      if (!snap.actividadCodigo || !snap.nombreAlumno || snap.superada || snap.tiempoTotal <= 0) {
+        return;
+      }
+
+      const evalConTiempo: ResultadoCorreccion = snap.evaluacion
+        ? {
+            ...snap.evaluacion,
+            metricas_alumno: {
+              ...snap.evaluacion.metricas_alumno,
+              tiempo_segundos: snap.tiempoTotal,
+              comprobaciones_paso: snap.comprobacionesPaso,
+            },
+          }
+        : {
+            nivel_global: "No conseguido",
+            nivel_comprension_global: "No conseguido",
+            nivel_expresion_global: "No conseguido",
+            comentario_general: "",
+            correcciones_literales: [],
+            correcciones_inferenciales: [],
+            correccion_resumen: null,
+            metricas_alumno: {
+              tiempo_segundos: snap.tiempoTotal,
+              comprobaciones_paso: snap.comprobacionesPaso,
+            },
+          };
+
+      await supabase.from("entregas").upsert(
+        {
+          actividad_codigo: snap.actividadCodigo,
+          nombre_alumno: snap.nombreAlumno,
+          ultima_evaluacion: evalConTiempo,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "actividad_codigo,nombre_alumno" }
+      );
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        void guardarTiempoEnProgreso();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [actividad, bloqueado]);
+
+  // Tiempo congelado si ya está superada; en vivo si sigue trabajando
+  const tiempoEnVivoSegundos = superada
+    ? evaluacion?.metricas_alumno?.puntuacion?.tiempoSegundos ??
+      evaluacion?.metricas_alumno?.tiempo_segundos ??
+      tiempoBaseSegundos
+    : tiempoBaseSegundos + segundosSesion;
+
   useEffect(() => {
     if (superada && bannerSuperadaRef.current) {
       bannerSuperadaRef.current.scrollIntoView({
@@ -152,11 +319,6 @@ function VistaAlumnoContenido() {
       bannerSuperadaRef.current.focus({ preventScroll: true });
     }
   }, [superada]);
-
-  const bloqueoSecuencial = actividad?.bloqueo_secuencial ?? true;
-  const sinIntentos = intentos >= MAX_INTENTOS && !superada;
-  const bloqueado = superada || sinIntentos;
-  const ocupado = corrigiendoPaso || enviandoGlobal;
 
   const minPalabrasResumen = Number(actividad?.resumen_min_palabras) || 0;
   const requiereResumen = minPalabrasResumen > 0;
@@ -298,6 +460,7 @@ function VistaAlumnoContenido() {
       const esBloqueoActivo = actTipada.bloqueo_secuencial ?? true;
       setActividad(actTipada);
       setModoSecuencial(esBloqueoActivo);
+      setSegundosSesion(0);
 
       const { data: entregaPrevia } = await supabase
         .from("entregas")
@@ -307,13 +470,28 @@ function VistaAlumnoContenido() {
         .maybeSingle();
 
       if (entregaPrevia) {
-        setRespLiterales(entregaPrevia.respuestas_literales || []);
-        setRespInferenciales(entregaPrevia.respuestas_inferenciales || []);
+        const litGuardadas =
+          entregaPrevia.respuestas_literales?.length > 0
+            ? entregaPrevia.respuestas_literales
+            : (act.preguntas_literales || []).map(() => "");
+        const infGuardadas =
+          entregaPrevia.respuestas_inferenciales?.length > 0
+            ? entregaPrevia.respuestas_inferenciales
+            : (act.preguntas_inferenciales || []).map(() => "");
+
+        setRespLiterales(litGuardadas);
+        setRespInferenciales(infGuardadas);
         setRespResumen(entregaPrevia.respuesta_resumen || "");
         const evalPrevia: ResultadoCorreccion | null =
           entregaPrevia.ultima_evaluacion || null;
         setEvaluacion(evalPrevia);
         setIntentos(entregaPrevia.intentos || 0);
+        setComprobacionesPaso(evalPrevia?.metricas_alumno?.comprobaciones_paso || 0);
+        const tiempoGuardado =
+          evalPrevia?.metricas_alumno?.puntuacion?.tiempoSegundos ??
+          evalPrevia?.metricas_alumno?.tiempo_segundos ??
+          0;
+        setTiempoBaseSegundos(tiempoGuardado);
         setSuperada(Boolean(entregaPrevia.superada));
 
         if (evalPrevia && esBloqueoActivo) {
@@ -356,10 +534,45 @@ function VistaAlumnoContenido() {
           setPasoActual(0);
         }
       } else {
-        setRespLiterales((act.preguntas_literales || []).map(() => ""));
-        setRespInferenciales((act.preguntas_inferenciales || []).map(() => ""));
+        const litVacias = (act.preguntas_literales || []).map(() => "");
+        const infVacias = (act.preguntas_inferenciales || []).map(() => "");
+        setRespLiterales(litVacias);
+        setRespInferenciales(infVacias);
         setRespResumen("");
+        setComprobacionesPaso(0);
+        setTiempoBaseSegundos(0);
         setPasoActual(0);
+
+        // Creamos el registro inicial en Supabase para que el tiempo quede vinculado desde el minuto 0
+        await supabase.from("entregas").upsert(
+          {
+            actividad_codigo: codLimpio,
+            nombre_alumno: nomLimpio,
+            intentos: 0,
+            nivel_logro: "No conseguido",
+            nivel_comprension: "No conseguido",
+            nivel_expresion: "No conseguido",
+            superada: false,
+            respuestas_literales: litVacias,
+            respuestas_inferenciales: infVacias,
+            respuesta_resumen: null,
+            ultima_evaluacion: {
+              nivel_global: "No conseguido",
+              nivel_comprension_global: "No conseguido",
+              nivel_expresion_global: "No conseguido",
+              comentario_general: "",
+              correcciones_literales: [],
+              correcciones_inferenciales: [],
+              correccion_resumen: null,
+              metricas_alumno: {
+                tiempo_segundos: 0,
+                comprobaciones_paso: 0,
+              },
+            },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "actividad_codigo,nombre_alumno" }
+        );
       }
     } finally {
       setCargando(false);
@@ -399,6 +612,8 @@ function VistaAlumnoContenido() {
     }
 
     setCorrigiendoPaso(true);
+    const nuevasComprobaciones = comprobacionesPaso + 1;
+    const tiempoActualSeg = tiempoBaseSegundos + segundosSesion;
 
     try {
       const payload = {
@@ -507,6 +722,10 @@ function VistaAlumnoContenido() {
           total: totalPasos,
           paso_actual_etiqueta: etiquetaPasoActual,
         },
+        metricas_alumno: {
+          tiempo_segundos: tiempoActualSeg,
+          comprobaciones_paso: nuevasComprobaciones,
+        },
       };
 
       await supabase.from("entregas").upsert(
@@ -527,6 +746,7 @@ function VistaAlumnoContenido() {
         { onConflict: "actividad_codigo,nombre_alumno" }
       );
 
+      setComprobacionesPaso(nuevasComprobaciones);
       setEvaluacion(evaluacionActualizada);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error inesperado.";
@@ -561,6 +781,7 @@ function VistaAlumnoContenido() {
 
     setEnviandoGlobal(true);
     const nuevoIntento = intentos + 1;
+    const tiempoFinalSeg = Math.max(1, tiempoBaseSegundos + segundosSesion);
 
     try {
       const res = await fetch("/api/corregir-lectura", {
@@ -613,6 +834,14 @@ function VistaAlumnoContenido() {
         dominadosFinal++;
       }
 
+      const puntuacionCalculada = calcularPuntuacionFinal({
+        mediaGlobal,
+        intentosGlobales: nuevoIntento,
+        comprobacionesPaso,
+        totalPasos,
+        tiempoSegundos: tiempoFinalSeg,
+      });
+
       const evaluacionFinal: ResultadoCorreccion = {
         ...data,
         nivel_global: mediaGlobal,
@@ -622,6 +851,12 @@ function VistaAlumnoContenido() {
           dominados: bloqueoSecuencial ? totalPasos : dominadosFinal,
           total: totalPasos,
           paso_actual_etiqueta: estaSuperada ? "Completada" : "Revisión final",
+        },
+        metricas_alumno: {
+          tiempo_segundos: tiempoFinalSeg,
+          comprobaciones_paso: comprobacionesPaso,
+          completado_en: estaSuperada ? new Date().toISOString() : undefined,
+          puntuacion: puntuacionCalculada,
         },
       };
 
@@ -647,6 +882,9 @@ function VistaAlumnoContenido() {
         console.error("Error guardando entrega final en Supabase:", errorUpsert.message);
       }
 
+      // Congelamos el tiempo acumulado exacto en el estado local
+      setTiempoBaseSegundos(tiempoFinalSeg);
+      setSegundosSesion(0);
       setIntentos(nuevoIntento);
       setEvaluacion(evaluacionFinal);
       setSuperada(estaSuperada);
@@ -823,6 +1061,18 @@ function VistaAlumnoContenido() {
       )
     : "";
 
+  const puntuacionFinal =
+    evaluacion?.metricas_alumno?.puntuacion ||
+    (intentos > 0
+      ? calcularPuntuacionFinal({
+          mediaGlobal: mediaGlobalActual || "Conseguido",
+          intentosGlobales: intentos,
+          comprobacionesPaso,
+          totalPasos: pasosSecuenciales.length,
+          tiempoSegundos: tiempoEnVivoSegundos,
+        })
+      : null);
+
   const pasoAEnviar = modoSecuencial
     ? pasoActivo
     : pasosSecuenciales[maxPasoDesbloqueado];
@@ -882,6 +1132,17 @@ function VistaAlumnoContenido() {
             )}
 
             <span
+              title="Tiempo invertido en la actividad (pausado durante la corrección)"
+              className={`text-xs font-mono font-extrabold px-3.5 py-1.5 rounded-full border ${
+                ocupado
+                  ? "bg-amber-50 text-amber-900 border-amber-300"
+                  : "bg-indigo-50 text-indigo-950 border-indigo-200"
+              }`}
+            >
+              {ocupado ? "⏸️" : "⏱️"} {formatearDuracion(tiempoEnVivoSegundos)}
+            </span>
+
+            <span
               title="Los intentos se contabilizan únicamente al realizar la entrega global"
               className="text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200"
             >
@@ -889,7 +1150,7 @@ function VistaAlumnoContenido() {
             </span>
             {superada && (
               <span className="text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-emerald-600 text-white border border-emerald-700 shadow-xs">
-                ✅ SUPERADA · {mediaGlobalActual || "Conseguido"}
+                ✅ SUPERADA · {puntuacionFinal ? `${puntuacionFinal.total} pts` : mediaGlobalActual}
               </span>
             )}
             {sinIntentos && (
@@ -900,7 +1161,7 @@ function VistaAlumnoContenido() {
           </div>
         </div>
 
-        {/* RECUADRO REMARCADO DE CONFIRMACIÓN DE ENTREGA Y SUPERACIÓN */}
+        {/* RECUADRO REMARCADO DE CONFIRMACIÓN DE ENTREGA, SUPERACIÓN Y PUNTUACIÓN FINAL */}
         {superada && (
           <div
             ref={bannerSuperadaRef}
@@ -909,7 +1170,7 @@ function VistaAlumnoContenido() {
             aria-live="polite"
             className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-4 border-emerald-500 rounded-3xl p-6 sm:p-8 shadow-xl shadow-emerald-900/10 space-y-5 outline-none focus:ring-4 focus:ring-emerald-400/50"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b-2 border-emerald-200 pb-5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b-2 border-emerald-200 pb-5">
               <div className="flex items-start sm:items-center gap-4">
                 <div className="w-14 h-14 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-3xl font-black shrink-0 shadow-md">
                   ✓
@@ -923,21 +1184,69 @@ function VistaAlumnoContenido() {
                   </h2>
                   <p className="text-sm font-semibold text-emerald-900 mt-0.5">
                     Alias: <span className="font-mono font-extrabold">{nombreAlumno}</span> · Código:{" "}
-                    <span className="font-mono font-extrabold">{actividad.codigo}</span> · Entrega{" "}
-                    {intentos} de {MAX_INTENTOS}
+                    <span className="font-mono font-extrabold">{actividad.codigo}</span> · Nivel:{" "}
+                    <strong>{mediaGlobalActual || "Conseguido"}</strong>
                   </p>
                 </div>
               </div>
 
-              <div className="bg-white border-2 border-emerald-400 rounded-2xl px-5 py-3 text-center shrink-0 shadow-xs">
-                <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
-                  Calificación Final
+              {puntuacionFinal && (
+                <div className="bg-white border-2 border-emerald-500 rounded-2xl px-6 py-3.5 text-center shrink-0 shadow-sm">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
+                    Puntuación Final
+                  </div>
+                  <div className="text-3xl sm:text-4xl font-black text-emerald-950 leading-none my-1">
+                    {puntuacionFinal.total} <span className="text-base font-extrabold text-emerald-700">/ 100</span>
+                  </div>
+                  <div className="text-xs font-extrabold text-teal-800">
+                    Nota equivalente: {puntuacionFinal.notaSobre10} / 10
+                  </div>
                 </div>
-                <div className="text-lg sm:text-xl font-black text-emerald-950">
-                  🏆 {mediaGlobalActual || "Conseguido"}
+              )}
+            </div>
+
+            {puntuacionFinal && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs sm:text-sm">
+                <div className="bg-white border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between">
+                  <div>
+                    <div className="font-extrabold text-slate-900">🎯 Nivel de logro</div>
+                    <div className="text-xs text-slate-600">{mediaGlobalActual}</div>
+                  </div>
+                  <span className="font-mono font-black text-base text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl">
+                    +{puntuacionFinal.puntosBase} pts
+                  </span>
+                </div>
+
+                <div className="bg-white border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between">
+                  <div>
+                    <div className="font-extrabold text-slate-900">
+                      {puntuacionFinal.puntosIntentos === 15
+                        ? "⚡ ¡A la primera!"
+                        : "🔄 Intentos usados"}
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      {intentos} {intentos === 1 ? "entrega" : "entregas"} · {comprobacionesPaso}{" "}
+                      {comprobacionesPaso === 1 ? "revisión" : "revisiones"} (máx. 15 pts)
+                    </div>
+                  </div>
+                  <span className="font-mono font-black text-base text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-xl">
+                    +{puntuacionFinal.puntosIntentos} pts
+                  </span>
+                </div>
+
+                <div className="bg-white border border-emerald-200 rounded-2xl p-3.5 flex items-center justify-between">
+                  <div>
+                    <div className="font-extrabold text-slate-900">⏱️ Tiempo total</div>
+                    <div className="text-xs text-slate-600">
+                      {formatearDuracion(puntuacionFinal.tiempoSegundos)}
+                    </div>
+                  </div>
+                  <span className="font-mono font-black text-base text-blue-800 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-xl">
+                    +{puntuacionFinal.puntosTiempo} pts
+                  </span>
                 </div>
               </div>
-            </div>
+            )}
 
             {evaluacion && (
               <div className="space-y-4">
@@ -970,7 +1279,7 @@ function VistaAlumnoContenido() {
 
             <div className="bg-emerald-900 text-white rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold flex items-center justify-between gap-2">
               <span>
-                🔒 Tu entrega ya está registrada para el profesor. Puedes revisar tus respuestas abajo o cerrar esta ventana.
+                🔒 Tu entrega, tu tiempo y tu puntuación ya están registrados. Puedes revisar tus respuestas abajo o cerrar esta ventana.
               </span>
             </div>
           </div>
@@ -1065,11 +1374,17 @@ function VistaAlumnoContenido() {
               </div>
             )}
 
-            {/* Resultado de entrega global cuando aún NO está superada */}
             {evaluacion && !superada && !bloqueoSecuencial && intentos > 0 && (
               <div className="border-2 rounded-2xl p-5 space-y-3 border-amber-300 bg-amber-50/60">
-                <div className="font-extrabold text-base sm:text-lg text-amber-950">
-                  📊 Resultado de tu entrega global (Intento {intentos} de {MAX_INTENTOS})
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-extrabold text-base sm:text-lg text-amber-950">
+                    📊 Resultado de tu entrega global (Intento {intentos} de {MAX_INTENTOS})
+                  </div>
+                  {puntuacionFinal && (
+                    <span className="font-mono font-extrabold text-xs px-3 py-1 rounded-full bg-white border border-amber-400 text-amber-950">
+                      Puntuación provisional: {puntuacionFinal.total} / 100 pts
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm sm:text-base leading-relaxed text-slate-800">
                   {evaluacion.comentario_general}
@@ -1235,7 +1550,7 @@ function VistaAlumnoContenido() {
                     esUltimoPaso ? (
                       superada ? (
                         <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-extrabold shadow-xs">
-                          🏆 Actividad entregada y superada
+                          🏆 Actividad entregada y superada ({puntuacionFinal?.total ?? 0} pts)
                         </div>
                       ) : (
                         <div className="px-4 py-2.5 rounded-xl bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs sm:text-sm font-extrabold">
