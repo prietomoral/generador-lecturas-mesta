@@ -198,6 +198,19 @@ function contarPalabras(texto: string): number {
   return limpio.split(/\s+/).filter(Boolean).length;
 }
 
+async function fetchConReintento429(url: string, options: RequestInit, maxReintentos = 3) {
+  for (let intento = 0; intento <= maxReintentos; intento++) {
+    const res = await fetch(url, options);
+    if (res.status !== 429 || intento === maxReintentos) {
+      return res;
+    }
+    const baseMs = (intento + 1) * 2000;
+    const jitterMs = Math.floor(Math.random() * 2500);
+    await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
+  }
+  return fetch(url, options);
+}
+
 function VistaAlumnoContenido() {
   const searchParams = useSearchParams();
   const [codigo, setCodigo] = useState(searchParams.get("codigo") || "");
@@ -697,7 +710,7 @@ function VistaAlumnoContenido() {
         respuestaAlumnoResumen: pasoObjetivo.tipo === "resumen" ? respResumen : undefined,
       };
 
-      const res = await fetch("/api/corregir-lectura", {
+      const res = await fetchConReintento429("/api/corregir-lectura", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -840,26 +853,48 @@ function VistaAlumnoContenido() {
     const tiempoFinalSeg = Math.max(1, tiempoBaseSegundos + segundosSesion);
 
     try {
-      const res = await fetch("/api/corregir-lectura", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          titulo: actividad.titulo,
-          texto: actividad.texto,
-          edad: actividad.edad,
-          intentoActual: nuevoIntento,
-          preguntas_literales: actividad.preguntas_literales,
-          preguntas_inferenciales: actividad.preguntas_inferenciales,
-          respuestasAlumnoLiterales: respLiterales,
-          respuestasAlumnoInferenciales: respInferenciales,
-          resumenMinPalabras: minPalabrasResumen,
-          resumenModelo: actividad.resumen_modelo || "",
-          respuestaAlumnoResumen: requiereResumen ? respResumen : undefined,
-        }),
-      });
+      let data: ResultadoCorreccion & { error?: string };
 
-      const data: ResultadoCorreccion & { error?: string } = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || "Error al evaluar entrega");
+      const tieneTodasLasCorreccionesPrevias =
+        bloqueoSecuencial &&
+        evaluacion &&
+        (actividad.preguntas_literales || []).every((_, i) =>
+          Boolean(evaluacion.correcciones_literales?.[i])
+        ) &&
+        (actividad.preguntas_inferenciales || []).every((_, i) =>
+          Boolean(evaluacion.correcciones_inferenciales?.[i])
+        ) &&
+        (!requiereResumen || Boolean(evaluacion.correccion_resumen));
+
+      if (tieneTodasLasCorreccionesPrevias && evaluacion) {
+        data = {
+          ...evaluacion,
+          comentario_general:
+            evaluacion.comentario_general ||
+            "Actividad completada paso a paso y entregada correctamente al profesor.",
+        };
+      } else {
+        const res = await fetchConReintento429("/api/corregir-lectura", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            titulo: actividad.titulo,
+            texto: actividad.texto,
+            edad: actividad.edad,
+            intentoActual: nuevoIntento,
+            preguntas_literales: actividad.preguntas_literales,
+            preguntas_inferenciales: actividad.preguntas_inferenciales,
+            respuestasAlumnoLiterales: respLiterales,
+            respuestasAlumnoInferenciales: respInferenciales,
+            resumenMinPalabras: minPalabrasResumen,
+            resumenModelo: actividad.resumen_modelo || "",
+            respuestaAlumnoResumen: requiereResumen ? respResumen : undefined,
+          }),
+        });
+
+        data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || "Error al evaluar entrega");
+      }
 
       const compGlobal = data.nivel_comprension_global || data.nivel_global;
       const exprGlobal = data.nivel_expresion_global || data.nivel_global;
@@ -1391,7 +1426,7 @@ function VistaAlumnoContenido() {
               <textarea
                 rows={2}
                 maxLength={500}
-                placeholder="Si crees que la IA ha corregido mal alguna respuesta o has tenido alguna incidencia, explícalo aquí para que tu profesor lo revise..."
+                placeholder="Si crees que la IA ha corregido mal alguna respuesta o has tenido algún problema, explícalo aquí para que tu profesor lo revise..."
                 value={comentarioAlumno}
                 onChange={(e) => setComentarioAlumno(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"

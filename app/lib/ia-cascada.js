@@ -36,21 +36,21 @@ function estaEnPausa(id) {
   return true;
 }
 
-function pausarClave(id, segundos = 65) {
+function pausarClave(id, segundos = 45) {
   clavesEnPausa.set(id, Date.now() + segundos * 1000);
 }
 
 export const CONFIG_MODELOS = {
   presupuestoGlobalMs: {
-    generar: 48000,
-    corregir: 32000,
+    generar: 52000,
+    corregir: 42000,
   },
 
   google: {
     activo: true,
     timeoutMs: {
-      generar: 12000,
-      corregir: 7000,
+      generar: 14000,
+      corregir: 10000,
     },
     modelos: [
       { id: "gemini-2.5-flash-lite", esLite: true },
@@ -63,25 +63,26 @@ export const CONFIG_MODELOS = {
       nombre: "OpenRouter",
       envKey: "OPENROUTER_API_KEY",
       activo: true,
-      timeoutMs: { generar: 18000, corregir: 11000 },
+      timeoutMs: { generar: 22000, corregir: 18000 },
       url: ["https:/", "openrouter.ai", "api", "v1", "chat", "completions"].join("/"),
       headersExtra: {
         "HTTP-Referer": ["https:/", "generador-lecturas-mesta.vercel.app"].join("/"),
         "X-Title": "IESO Sierra la Mesta - Entrenador Linguistico",
       },
-      maxTokens: { generar: 3500, corregir: 1600 },
+      maxTokens: { generar: 4000, corregir: 3200 },
       modelos: [
         { id: "google/gemini-2.5-flash-lite", soportaJsonMode: true },
         { id: "google/gemini-2.5-flash", soportaJsonMode: true },
+        { id: "openai/gpt-4o-mini", soportaJsonMode: true },
       ],
     },
     {
       nombre: "Groq",
       envKey: "GROQ_API_KEY",
       activo: true,
-      timeoutMs: { generar: 10000, corregir: 6500 },
+      timeoutMs: { generar: 12000, corregir: 10000 },
       url: ["https:/", "api.groq.com", "openai", "v1", "chat", "completions"].join("/"),
-      maxTokens: { generar: 2600, corregir: 1600 },
+      maxTokens: { generar: 3000, corregir: 2600 },
       modelos: [
         { id: "llama-3.3-70b-versatile", soportaJsonMode: true },
         { id: "llama-3.1-8b-instant", soportaJsonMode: true },
@@ -91,9 +92,9 @@ export const CONFIG_MODELOS = {
       nombre: "Mistral",
       envKey: "MISTRAL_API_KEY",
       activo: false,
-      timeoutMs: { generar: 10000, corregir: 7000 },
+      timeoutMs: { generar: 10000, corregir: 9000 },
       url: ["https:/", "api.mistral.ai", "v1", "chat", "completions"].join("/"),
-      maxTokens: { generar: 2200, corregir: 1000 },
+      maxTokens: { generar: 2400, corregir: 2000 },
       modelos: [
         { id: "mistral-small-latest", soportaJsonMode: true },
         { id: "open-mistral-nemo", soportaJsonMode: true },
@@ -150,7 +151,7 @@ async function intentarGoogle({
   const clavesGoogle = obtenerClaves("GEMINI_API_KEY");
   if (!CONFIG_MODELOS.google.activo || clavesGoogle.length === 0) return null;
 
-  const timeoutBase = CONFIG_MODELOS.google.timeoutMs[tarea] || 7000;
+  const timeoutBase = CONFIG_MODELOS.google.timeoutMs[tarea] || 10000;
   const disponibles = barajar(clavesGoogle).filter(
     (k) => !estaEnPausa(`google:${k}`)
   );
@@ -206,7 +207,7 @@ async function intentarGoogle({
         console.warn(`⚠️ [${tarea}] Saltando Google ${modelo.id}: ${msg.slice(0, 120)}`);
         if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
           const esDiaria = msg.toLowerCase().includes("per day") || msg.toLowerCase().includes("daily");
-          pausarClave(idCombo, esDiaria ? 600 : 65);
+          pausarClave(idCombo, esDiaria ? 600 : 45);
         }
       }
     }
@@ -227,8 +228,8 @@ async function intentarProveedorOpenAI({
   const claves = obtenerClaves(proveedor.envKey);
   if (!proveedor.activo || claves.length === 0) return null;
 
-  const maxTokens = proveedor.maxTokens[tarea] || 1600;
-  const timeoutBase = proveedor.timeoutMs?.[tarea] || 9000;
+  const maxTokens = proveedor.maxTokens[tarea] || 3200;
+  const timeoutBase = proveedor.timeoutMs?.[tarea] || 18000;
 
   const clavesActivas = barajar(claves).filter(
     (k) => !estaEnPausa(`${proveedor.nombre}:${k}`)
@@ -242,6 +243,9 @@ async function intentarProveedorOpenAI({
         : proveedor.modelos;
 
     for (const modelo of modelosOrdenados) {
+      const idModelo = `${proveedor.nombre}:${apiKey}:${modelo.id}`;
+      if (estaEnPausa(idModelo)) continue;
+
       const restante = deadline - Date.now();
       if (restante < 2500) return null;
 
@@ -286,13 +290,17 @@ async function intentarProveedorOpenAI({
             );
             return parsed;
           }
+          console.warn(
+            `⚠️ [${tarea}] JSON inválido o incompleto en ${proveedor.nombre} ${modelo.id}`
+          );
         } else {
           console.warn(
             `⚠️ [${tarea}] Saltando ${proveedor.nombre} ${modelo.id} (${res.status})`
           );
           if (res.status === 429) {
-            pausarClave(`${proveedor.nombre}:${apiKey}`, 65);
-            break;
+            // Pausamos solo este modelo concreto y seguimos probando el siguiente modelo de respaldo
+            pausarClave(idModelo, 30);
+            continue;
           }
           if (res.status === 402 || res.status === 401) {
             pausarClave(`${proveedor.nombre}:${apiKey}`, 900);
@@ -323,7 +331,7 @@ export async function ejecutarCascadaIA({
   temperatura = 0.4,
   validar,
 }) {
-  const presupuestoMs = CONFIG_MODELOS.presupuestoGlobalMs[tarea] || 32000;
+  const presupuestoMs = CONFIG_MODELOS.presupuestoGlobalMs[tarea] || 42000;
   const deadline = Date.now() + presupuestoMs;
   const promptExterno = promptLigero || promptCompleto;
 
@@ -333,7 +341,7 @@ export async function ejecutarCascadaIA({
   const openRouter = proveedoresActivos.find((p) => p.nombre === "OpenRouter");
   const respaldoOpenAI = proveedoresActivos.filter((p) => p.nombre !== "OpenRouter");
 
-  // 1. Prioridad absoluta: OpenRouter con saldo prepago (Gemini 2.5 Flash-Lite / Flash)
+  // 1. Prioridad absoluta: OpenRouter con saldo prepago (Gemini 2.5 Flash-Lite / Flash / GPT-4o-mini)
   if (openRouter) {
     const resOR = await intentarProveedorOpenAI({
       proveedor: openRouter,
@@ -347,12 +355,11 @@ export async function ejecutarCascadaIA({
     if (resOR) return resOR;
   }
 
-  // Pequeño jitter solo si hay que caer a capas gratuitas
   if (tarea === "corregir") {
-    await esperar(Math.floor(Math.random() * 400));
+    await esperar(Math.floor(Math.random() * 350));
   }
 
-  // 2. Respaldo 1: Claves gratuitas directas de Google AI Studio
+  // 2. Respaldo 1: Claves directas de Google AI Studio
   if (Date.now() < deadline - 2500) {
     const resGoogle = await intentarGoogle({
       tarea,

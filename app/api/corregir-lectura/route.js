@@ -422,14 +422,15 @@ ${bloqueInferenciales ? `\n--- INFERENCIALES (${numInf}) ---\n${bloqueInferencia
       esquemaGoogle: ESQUEMA_CORRECCION,
       temperatura: 0.1,
       validar: (data) => {
-        if (!NIVELES_VALIDOS.includes(data?.nivel_global)) return false;
-        const litOk =
-          Array.isArray(data?.correcciones_literales) &&
-          data.correcciones_literales.length === numLit;
-        const infOk =
-          Array.isArray(data?.correcciones_inferenciales) &&
-          data.correcciones_inferenciales.length === numInf;
-        const resOk = requiereResumen ? Boolean(data?.correccion_resumen) : true;
+        if (!data || typeof data !== "object") return false;
+        const tieneArrays =
+          Array.isArray(data.correcciones_literales) &&
+          Array.isArray(data.correcciones_inferenciales);
+        if (!tieneArrays) return false;
+
+        const litOk = data.correcciones_literales.length >= numLit;
+        const infOk = data.correcciones_inferenciales.length >= numInf;
+        const resOk = requiereResumen ? Boolean(data.correccion_resumen) : true;
         return litOk && infOk && resOk;
       },
     });
