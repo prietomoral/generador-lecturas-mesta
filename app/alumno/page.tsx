@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { supabase } from "../lib/supabase";
 
 const MAX_INTENTOS = 10;
+const MAX_INTENTOS_POR_PREGUNTA = 5;
 const MAX_ALIAS_CHARS = 6;
 
 const NIVELES_ESCALA = [
@@ -16,6 +17,14 @@ const NIVELES_ESCALA = [
 
 function esNivelDominado(nivel?: string): boolean {
   return nivel === "Conseguido" || nivel === "Altamente Conseguido";
+}
+
+function esNivelAprobadoParaAvanzar(nivel?: string): boolean {
+  return (
+    nivel === "Bajamente Conseguido" ||
+    nivel === "Conseguido" ||
+    nivel === "Altamente Conseguido"
+  );
 }
 
 function calcularMediaNiveles(nivelComp: string, nivelExpr: string): string {
@@ -174,15 +183,16 @@ interface ResultadoCorreccion {
   metricas_alumno?: {
     tiempo_segundos: number;
     comprobaciones_paso: number;
+    intentos_por_paso?: Record<string, number>;
     completado_en?: string;
     puntuacion?: DesglosePuntuacion;
   };
 }
 
 type PasoSecuencial =
-  | { tipo: "literal"; indice: number; pregunta: Pregunta; etiqueta: string }
-  | { tipo: "inferencial"; indice: number; pregunta: Pregunta; etiqueta: string }
-  | { tipo: "resumen"; etiqueta: string };
+  | { tipo: "literal"; indice: number; pregunta: Pregunta; etiqueta: string; clave: string }
+  | { tipo: "inferencial"; indice: number; pregunta: Pregunta; etiqueta: string; clave: string }
+  | { tipo: "resumen"; etiqueta: string; clave: string };
 
 function contarPalabras(texto: string): number {
   const limpio = (texto || "").trim();
@@ -201,6 +211,7 @@ function VistaAlumnoContenido() {
   const [evaluacion, setEvaluacion] = useState<ResultadoCorreccion | null>(null);
   const [intentos, setIntentos] = useState(0);
   const [comprobacionesPaso, setComprobacionesPaso] = useState(0);
+  const [intentosPorPaso, setIntentosPorPaso] = useState<Record<string, number>>({});
   const [tiempoBaseSegundos, setTiempoBaseSegundos] = useState(0);
   const [segundosSesion, setSegundosSesion] = useState(0);
   const [superada, setSuperada] = useState(false);
@@ -214,12 +225,12 @@ function VistaAlumnoContenido() {
   const [pasoActual, setPasoActual] = useState(0);
   const bannerSuperadaRef = useRef<HTMLDivElement | null>(null);
 
-  // Referencia actualizada para guardar el tiempo acumulado si el alumno cierra o recarga la pestaña
   const estadoTiempoRef = useRef({
     actividadCodigo: "",
     nombreAlumno: "",
     tiempoTotal: 0,
     comprobacionesPaso: 0,
+    intentosPorPaso: {} as Record<string, number>,
     superada: false,
     evaluacion: null as ResultadoCorreccion | null,
   });
@@ -235,10 +246,20 @@ function VistaAlumnoContenido() {
       nombreAlumno: nombreAlumno.trim().slice(0, MAX_ALIAS_CHARS),
       tiempoTotal: tiempoBaseSegundos + segundosSesion,
       comprobacionesPaso,
+      intentosPorPaso,
       superada,
       evaluacion,
     };
-  }, [actividad, nombreAlumno, tiempoBaseSegundos, segundosSesion, comprobacionesPaso, superada, evaluacion]);
+  }, [
+    actividad,
+    nombreAlumno,
+    tiempoBaseSegundos,
+    segundosSesion,
+    comprobacionesPaso,
+    intentosPorPaso,
+    superada,
+    evaluacion,
+  ]);
 
   // Cronómetro puro en segundos: se pausa automáticamente mientras la IA está corrigiendo (ocupado)
   useEffect(() => {
@@ -266,6 +287,7 @@ function VistaAlumnoContenido() {
               ...snap.evaluacion.metricas_alumno,
               tiempo_segundos: snap.tiempoTotal,
               comprobaciones_paso: snap.comprobacionesPaso,
+              intentos_por_paso: snap.intentosPorPaso,
             },
           }
         : {
@@ -279,6 +301,7 @@ function VistaAlumnoContenido() {
             metricas_alumno: {
               tiempo_segundos: snap.tiempoTotal,
               comprobaciones_paso: snap.comprobacionesPaso,
+              intentos_por_paso: snap.intentosPorPaso,
             },
           };
 
@@ -303,7 +326,6 @@ function VistaAlumnoContenido() {
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, [actividad, bloqueado]);
 
-  // Tiempo congelado si ya está superada; en vivo si sigue trabajando
   const tiempoEnVivoSegundos = superada
     ? evaluacion?.metricas_alumno?.puntuacion?.tiempoSegundos ??
       evaluacion?.metricas_alumno?.tiempo_segundos ??
@@ -333,16 +355,18 @@ function VistaAlumnoContenido() {
           tipo: "literal" as const,
           indice: i,
           pregunta: p,
+          clave: `lit-${i}`,
           etiqueta: `Literal L${i + 1}`,
         })),
         ...(actividad.preguntas_inferenciales || []).map((p, i) => ({
           tipo: "inferencial" as const,
           indice: i,
           pregunta: p,
+          clave: `inf-${i}`,
           etiqueta: `Inferencial I${i + 1}`,
         })),
         ...(requiereResumen
-          ? [{ tipo: "resumen" as const, etiqueta: "Resumen final" }]
+          ? [{ tipo: "resumen" as const, clave: "resumen", etiqueta: "Resumen final" }]
           : []),
       ]
     : [];
@@ -361,7 +385,26 @@ function VistaAlumnoContenido() {
     return evalData.correccion_resumen || null;
   };
 
-  const estaPasoDominado = (
+  // Un paso se considera superado para avanzar si saca al menos "Bajamente Conseguido"
+  // O si ha agotado los 3 intentos disponibles para esa pregunta
+  const estaPasoSuperadoParaAvanzar = (
+    evalData: ResultadoCorreccion | null,
+    paso?: PasoSecuencial,
+    mapaIntentos: Record<string, number> = intentosPorPaso
+  ): boolean => {
+    if (!paso) return false;
+    const intentosEnPaso = mapaIntentos[paso.clave] || 0;
+    if (intentosEnPaso >= MAX_INTENTOS_POR_PREGUNTA) return true;
+
+    const corr = obtenerCorreccionPaso(evalData, paso);
+    if (!corr) return false;
+    const media =
+      corr.nivel_media ||
+      calcularMediaNiveles(corr.nivel_comprension, corr.nivel_expresion);
+    return esNivelAprobadoParaAvanzar(media);
+  };
+
+  const estaPasoPleno = (
     evalData: ResultadoCorreccion | null,
     paso?: PasoSecuencial
   ): boolean => {
@@ -378,16 +421,16 @@ function VistaAlumnoContenido() {
       return Math.max(0, pasosSecuenciales.length - 1);
     }
     for (let i = 0; i < pasosSecuenciales.length; i++) {
-      if (!estaPasoDominado(evaluacion, pasosSecuenciales[i])) {
+      if (!estaPasoSuperadoParaAvanzar(evaluacion, pasosSecuenciales[i])) {
         return i;
       }
     }
     return Math.max(0, pasosSecuenciales.length - 1);
   })();
 
-  const todosLosPasosDominados =
+  const todosLosPasosCompletados =
     pasosSecuenciales.length > 0 &&
-    pasosSecuenciales.every((p) => estaPasoDominado(evaluacion, p));
+    pasosSecuenciales.every((p) => estaPasoSuperadoParaAvanzar(evaluacion, p));
 
   const todasLasRespuestasRellenas =
     (actividad?.preguntas_literales || []).every((_, i) =>
@@ -399,7 +442,7 @@ function VistaAlumnoContenido() {
     (!requiereResumen || resumenCumpleMinimo);
 
   const listoParaEntregar = bloqueoSecuencial
-    ? todosLosPasosDominados
+    ? todosLosPasosCompletados
     : todasLasRespuestasRellenas;
 
   const indicePasoSeguro = Math.min(
@@ -409,7 +452,10 @@ function VistaAlumnoContenido() {
   );
   const pasoActivo = pasosSecuenciales[indicePasoSeguro];
   const corrPasoActivo = obtenerCorreccionPaso(evaluacion, pasoActivo);
-  const pasoActivoDominado = estaPasoDominado(evaluacion, pasoActivo);
+  const intentosPasoActivo = pasoActivo ? intentosPorPaso[pasoActivo.clave] || 0 : 0;
+  const intentosPasoActivoAgotados = intentosPasoActivo >= MAX_INTENTOS_POR_PREGUNTA;
+  const pasoActivoPleno = estaPasoPleno(evaluacion, pasoActivo);
+  const pasoActivoSuperado = estaPasoSuperadoParaAvanzar(evaluacion, pasoActivo);
   const esUltimoPaso = indicePasoSeguro >= pasosSecuenciales.length - 1;
 
   const totalLit = (actividad?.preguntas_literales || []).length;
@@ -487,6 +533,9 @@ function VistaAlumnoContenido() {
         setEvaluacion(evalPrevia);
         setIntentos(entregaPrevia.intentos || 0);
         setComprobacionesPaso(evalPrevia?.metricas_alumno?.comprobaciones_paso || 0);
+        const mapaIntentosPrevios = evalPrevia?.metricas_alumno?.intentos_por_paso || {};
+        setIntentosPorPaso(mapaIntentosPrevios);
+
         const tiempoGuardado =
           evalPrevia?.metricas_alumno?.puntuacion?.tiempoSegundos ??
           evalPrevia?.metricas_alumno?.tiempo_segundos ??
@@ -502,11 +551,11 @@ function VistaAlumnoContenido() {
 
           for (let i = 0; i < litLen; i++) {
             const c = evalPrevia.correcciones_literales?.[i];
-            if (
-              !c ||
-              !esNivelDominado(c.nivel_comprension) ||
-              !esNivelDominado(c.nivel_expresion)
-            ) {
+            const media = c
+              ? c.nivel_media || calcularMediaNiveles(c.nivel_comprension, c.nivel_expresion)
+              : "No conseguido";
+            const agotado = (mapaIntentosPrevios[`lit-${i}`] || 0) >= MAX_INTENTOS_POR_PREGUNTA;
+            if (!agotado && !esNivelAprobadoParaAvanzar(media)) {
               primerPendiente = i;
               encontrado = true;
               break;
@@ -515,11 +564,11 @@ function VistaAlumnoContenido() {
           if (!encontrado) {
             for (let j = 0; j < infLen; j++) {
               const c = evalPrevia.correcciones_inferenciales?.[j];
-              if (
-                !c ||
-                !esNivelDominado(c.nivel_comprension) ||
-                !esNivelDominado(c.nivel_expresion)
-              ) {
+              const media = c
+                ? c.nivel_media || calcularMediaNiveles(c.nivel_comprension, c.nivel_expresion)
+                : "No conseguido";
+              const agotado = (mapaIntentosPrevios[`inf-${j}`] || 0) >= MAX_INTENTOS_POR_PREGUNTA;
+              if (!agotado && !esNivelAprobadoParaAvanzar(media)) {
                 primerPendiente = litLen + j;
                 encontrado = true;
                 break;
@@ -540,10 +589,10 @@ function VistaAlumnoContenido() {
         setRespInferenciales(infVacias);
         setRespResumen("");
         setComprobacionesPaso(0);
+        setIntentosPorPaso({});
         setTiempoBaseSegundos(0);
         setPasoActual(0);
 
-        // Creamos el registro inicial en Supabase para que el tiempo quede vinculado desde el minuto 0
         await supabase.from("entregas").upsert(
           {
             actividad_codigo: codLimpio,
@@ -567,6 +616,7 @@ function VistaAlumnoContenido() {
               metricas_alumno: {
                 tiempo_segundos: 0,
                 comprobaciones_paso: 0,
+                intentos_por_paso: {},
               },
             },
             updated_at: new Date().toISOString(),
@@ -579,7 +629,7 @@ function VistaAlumnoContenido() {
     }
   };
 
-  // 1) Comprobar un paso individual SIN gastar intentos globales
+  // 1) Comprobar un paso individual (máximo 3 intentos por pregunta)
   const comprobarPasoIndividual = async (pasoForzado?: PasoSecuencial) => {
     if (!actividad || bloqueado || ocupado) return;
 
@@ -588,6 +638,12 @@ function VistaAlumnoContenido() {
       (modoSecuencial ? pasoActivo : pasosSecuenciales[maxPasoDesbloqueado]);
 
     if (!pasoObjetivo) return;
+
+    const intentosActualesEnPaso = intentosPorPaso[pasoObjetivo.clave] || 0;
+    if (intentosActualesEnPaso >= MAX_INTENTOS_POR_PREGUNTA) {
+      alert(`Ya has agotado los ${MAX_INTENTOS_POR_PREGUNTA} intentos para esta pregunta.`);
+      return;
+    }
 
     if (pasoObjetivo.tipo === "literal" && !respLiterales[pasoObjetivo.indice]?.trim()) {
       alert(
@@ -613,6 +669,11 @@ function VistaAlumnoContenido() {
 
     setCorrigiendoPaso(true);
     const nuevasComprobaciones = comprobacionesPaso + 1;
+    const siguienteIntentoEnPaso = intentosActualesEnPaso + 1;
+    const nuevoMapaIntentos = {
+      ...intentosPorPaso,
+      [pasoObjetivo.clave]: siguienteIntentoEnPaso,
+    };
     const tiempoActualSeg = tiempoBaseSegundos + segundosSesion;
 
     try {
@@ -620,7 +681,7 @@ function VistaAlumnoContenido() {
         titulo: actividad.titulo,
         texto: actividad.texto,
         edad: actividad.edad,
-        intentoActual: 1,
+        intentoActual: siguienteIntentoEnPaso,
         preguntas_literales:
           pasoObjetivo.tipo === "literal" ? [pasoObjetivo.pregunta] : [],
         preguntas_inferenciales:
@@ -679,33 +740,25 @@ function VistaAlumnoContenido() {
         nuevoRes
       );
 
-      let pasosDominados = 0;
-      (actividad.preguntas_literales || []).forEach((_, i) => {
-        const c = nuevasLit[i];
-        if (c && esNivelDominado(c.nivel_comprension) && esNivelDominado(c.nivel_expresion)) {
-          pasosDominados++;
+      const evalTemp: ResultadoCorreccion = {
+        ...base,
+        correcciones_literales: nuevasLit,
+        correcciones_inferenciales: nuevasInf,
+        correccion_resumen: nuevoRes,
+      };
+
+      let pasosCompletados = 0;
+      pasosSecuenciales.forEach((p) => {
+        if (estaPasoSuperadoParaAvanzar(evalTemp, p, nuevoMapaIntentos)) {
+          pasosCompletados++;
         }
       });
-      (actividad.preguntas_inferenciales || []).forEach((_, i) => {
-        const c = nuevasInf[i];
-        if (c && esNivelDominado(c.nivel_comprension) && esNivelDominado(c.nivel_expresion)) {
-          pasosDominados++;
-        }
-      });
-      if (
-        requiereResumen &&
-        nuevoRes &&
-        esNivelDominado(nuevoRes.nivel_comprension) &&
-        esNivelDominado(nuevoRes.nivel_expresion)
-      ) {
-        pasosDominados++;
-      }
 
       const totalPasos = pasosSecuenciales.length;
-      const siguientePasoIdx = Math.min(pasosDominados, Math.max(0, totalPasos - 1));
+      const siguientePasoIdx = Math.min(pasosCompletados, Math.max(0, totalPasos - 1));
       const etiquetaPasoActual = !bloqueoSecuencial
         ? "Modo avance libre"
-        : pasosDominados >= totalPasos
+        : pasosCompletados >= totalPasos
         ? "Listo para entregar"
         : pasosSecuenciales[siguientePasoIdx]?.etiqueta || "En curso";
 
@@ -718,13 +771,14 @@ function VistaAlumnoContenido() {
         correcciones_inferenciales: nuevasInf,
         correccion_resumen: nuevoRes,
         progreso_pasos: {
-          dominados: pasosDominados,
+          dominados: pasosCompletados,
           total: totalPasos,
           paso_actual_etiqueta: etiquetaPasoActual,
         },
         metricas_alumno: {
           tiempo_segundos: tiempoActualSeg,
           comprobaciones_paso: nuevasComprobaciones,
+          intentos_por_paso: nuevoMapaIntentos,
         },
       };
 
@@ -747,6 +801,7 @@ function VistaAlumnoContenido() {
       );
 
       setComprobacionesPaso(nuevasComprobaciones);
+      setIntentosPorPaso(nuevoMapaIntentos);
       setEvaluacion(evaluacionActualizada);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error inesperado.";
@@ -756,13 +811,13 @@ function VistaAlumnoContenido() {
     }
   };
 
-  // 2) Entregar actividad completa al profesor (gasta 1 intento global de los 10 disponibles)
+  // 2) Entregar actividad completa al profesor
   const entregarActividadCompleta = async () => {
     if (!actividad || bloqueado || ocupado) return;
 
-    if (bloqueoSecuencial && !todosLosPasosDominados) {
+    if (bloqueoSecuencial && !todosLosPasosCompletados) {
       alert(
-        "Debes completar y dominar todos los pasos en orden antes de realizar la entrega final."
+        "Debes completar todos los pasos (alcanzando al menos Bajamente Conseguido o agotando los 3 intentos) antes de realizar la entrega final."
       );
       return;
     }
@@ -809,29 +864,37 @@ function VistaAlumnoContenido() {
       const exprGlobal = data.nivel_expresion_global || data.nivel_global;
       const mediaGlobal = calcularMediaNiveles(compGlobal, exprGlobal);
 
-      const estaSuperada = esNivelDominado(compGlobal) && esNivelDominado(exprGlobal);
+      // En avance secuencial, si ya completó todos los pasos (con Bajamente Conseguido o 3 intentos),
+      // damos la entrega por completada; en avance libre requiere al menos Bajamente Conseguido.
+      const estaSuperada = bloqueoSecuencial
+        ? todosLosPasosCompletados
+        : esNivelAprobadoParaAvanzar(mediaGlobal);
+
       const totalPasos = pasosSecuenciales.length;
 
-      let dominadosFinal = 0;
+      let completadosFinal = 0;
       (actividad.preguntas_literales || []).forEach((_, i) => {
         const c = data.correcciones_literales?.[i];
-        if (c && esNivelDominado(c.nivel_comprension) && esNivelDominado(c.nivel_expresion)) {
-          dominadosFinal++;
-        }
+        const m = c
+          ? c.nivel_media || calcularMediaNiveles(c.nivel_comprension, c.nivel_expresion)
+          : "No conseguido";
+        if (esNivelAprobadoParaAvanzar(m)) completadosFinal++;
       });
       (actividad.preguntas_inferenciales || []).forEach((_, i) => {
         const c = data.correcciones_inferenciales?.[i];
-        if (c && esNivelDominado(c.nivel_comprension) && esNivelDominado(c.nivel_expresion)) {
-          dominadosFinal++;
-        }
+        const m = c
+          ? c.nivel_media || calcularMediaNiveles(c.nivel_comprension, c.nivel_expresion)
+          : "No conseguido";
+        if (esNivelAprobadoParaAvanzar(m)) completadosFinal++;
       });
-      if (
-        requiereResumen &&
-        data.correccion_resumen &&
-        esNivelDominado(data.correccion_resumen.nivel_comprension) &&
-        esNivelDominado(data.correccion_resumen.nivel_expresion)
-      ) {
-        dominadosFinal++;
+      if (requiereResumen && data.correccion_resumen) {
+        const m =
+          data.correccion_resumen.nivel_media ||
+          calcularMediaNiveles(
+            data.correccion_resumen.nivel_comprension,
+            data.correccion_resumen.nivel_expresion
+          );
+        if (esNivelAprobadoParaAvanzar(m)) completadosFinal++;
       }
 
       const puntuacionCalculada = calcularPuntuacionFinal({
@@ -848,13 +911,14 @@ function VistaAlumnoContenido() {
         nivel_comprension_global: compGlobal,
         nivel_expresion_global: exprGlobal,
         progreso_pasos: {
-          dominados: bloqueoSecuencial ? totalPasos : dominadosFinal,
+          dominados: bloqueoSecuencial ? totalPasos : completadosFinal,
           total: totalPasos,
           paso_actual_etiqueta: estaSuperada ? "Completada" : "Revisión final",
         },
         metricas_alumno: {
           tiempo_segundos: tiempoFinalSeg,
           comprobaciones_paso: comprobacionesPaso,
+          intentos_por_paso: intentosPorPaso,
           completado_en: estaSuperada ? new Date().toISOString() : undefined,
           puntuacion: puntuacionCalculada,
         },
@@ -882,7 +946,6 @@ function VistaAlumnoContenido() {
         console.error("Error guardando entrega final en Supabase:", errorUpsert.message);
       }
 
-      // Congelamos el tiempo acumulado exacto en el estado local
       setTiempoBaseSegundos(tiempoFinalSeg);
       setSegundosSesion(0);
       setIntentos(nuevoIntento);
@@ -1076,8 +1139,13 @@ function VistaAlumnoContenido() {
   const pasoAEnviar = modoSecuencial
     ? pasoActivo
     : pasosSecuenciales[maxPasoDesbloqueado];
+  const intentosPasoAEnviar = pasoAEnviar ? intentosPorPaso[pasoAEnviar.clave] || 0 : 0;
+  const intentosPasoAEnviarAgotados = intentosPasoAEnviar >= MAX_INTENTOS_POR_PREGUNTA;
+
   const deshabilitarComprobarPaso =
-    ocupado || (pasoAEnviar?.tipo === "resumen" && !resumenCumpleMinimo);
+    ocupado ||
+    intentosPasoAEnviarAgotados ||
+    (pasoAEnviar?.tipo === "resumen" && !resumenCumpleMinimo);
 
   return (
     <div className="min-h-screen bg-[#f1f5f9] p-4 sm:p-8">
@@ -1408,12 +1476,23 @@ function VistaAlumnoContenido() {
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5">
                   <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-slate-800">
                     <span>
-                      🎯 Avance secuencial obligatorio · Paso {indicePasoSeguro + 1} de{" "}
+                      🎯 Avance secuencial · Paso {indicePasoSeguro + 1} de{" "}
                       {pasosSecuenciales.length}
                     </span>
-                    <span className="text-indigo-700">
-                      {Math.round(((indicePasoSeguro + 1) / pasosSecuenciales.length) * 100)}%
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
+                          intentosPasoActivoAgotados
+                            ? "bg-rose-100 text-rose-900 border-rose-300"
+                            : "bg-white text-slate-800 border-slate-300"
+                        }`}
+                      >
+                        Intentos: {intentosPasoActivo}/{MAX_INTENTOS_POR_PREGUNTA}
+                      </span>
+                      <span className="text-indigo-700">
+                        {Math.round(((indicePasoSeguro + 1) / pasosSecuenciales.length) * 100)}%
+                      </span>
+                    </div>
                   </div>
                   <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
                     <div
@@ -1424,7 +1503,7 @@ function VistaAlumnoContenido() {
                     />
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Comprueba cada pregunta hasta alcanzar al menos <strong>Conseguido</strong> en Comprensión y Expresión escrita. Al terminar todas, pulsa <strong>Entregar actividad completa</strong>.
+                    Alcanza al menos <strong>Bajamente Conseguido</strong> para desbloquear la siguiente pregunta (máximo <strong>{MAX_INTENTOS_POR_PREGUNTA} intentos</strong> por pregunta). Al terminar todas, pulsa <strong>Entregar actividad completa</strong>.
                   </p>
                 </div>
 
@@ -1438,7 +1517,7 @@ function VistaAlumnoContenido() {
                     </label>
                     <textarea
                       rows={3}
-                      disabled={bloqueado}
+                      disabled={bloqueado || intentosPasoActivoAgotados}
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder="Redacta una oración completa con tus propias palabras (pegar deshabilitado)..."
@@ -1469,7 +1548,7 @@ function VistaAlumnoContenido() {
                     </label>
                     <textarea
                       rows={3}
-                      disabled={bloqueado}
+                      disabled={bloqueado || intentosPasoActivoAgotados}
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder="Redacta tu respuesta razonada con tus propias palabras (pegar deshabilitado)..."
@@ -1513,7 +1592,7 @@ function VistaAlumnoContenido() {
                     </label>
                     <textarea
                       rows={5}
-                      disabled={bloqueado}
+                      disabled={bloqueado || intentosPasoActivoAgotados}
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder={`Escribe aquí tu resumen con tus propias palabras (mínimo ${minPalabrasResumen} palabras, pegar deshabilitado)...`}
@@ -1546,15 +1625,15 @@ function VistaAlumnoContenido() {
                     ⬅️ Pregunta anterior
                   </button>
 
-                  {pasoActivoDominado ? (
+                  {pasoActivoSuperado ? (
                     esUltimoPaso ? (
                       superada ? (
                         <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-extrabold shadow-xs">
-                          🏆 Actividad entregada y superada ({puntuacionFinal?.total ?? 0} pts)
+                          🏆 Actividad entregada ({puntuacionFinal?.total ?? 0} pts)
                         </div>
                       ) : (
                         <div className="px-4 py-2.5 rounded-xl bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs sm:text-sm font-extrabold">
-                          ✅ Todos los pasos dominados · Pulsa abajo para entregar
+                          ✅ Todos los pasos completados · Pulsa abajo para entregar
                         </div>
                       )
                     ) : (
@@ -1565,12 +1644,18 @@ function VistaAlumnoContenido() {
                         }
                         className="px-5 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-xs sm:text-sm font-extrabold shadow-sm transition cursor-pointer"
                       >
-                        ✅ Dominado · Siguiente pregunta ➡️
+                        {pasoActivoPleno
+                          ? "✅ Dominado · Siguiente pregunta ➡️"
+                          : intentosPasoActivoAgotados
+                          ? "⏭️ Intentos agotados · Siguiente pregunta ➡️"
+                          : "👍 Superado · Siguiente pregunta ➡️"}
                       </button>
                     )
                   ) : (
                     <span className="text-xs sm:text-sm font-semibold text-slate-600">
-                      🔒 Alcanza <strong>Conseguido</strong> en Comprensión y Expresión para avanzar
+                      🔒 Alcanza al menos <strong>Bajamente Conseguido</strong> para avanzar (quedan{" "}
+                      <strong>{MAX_INTENTOS_POR_PREGUNTA - intentosPasoActivo}</strong>{" "}
+                      {MAX_INTENTOS_POR_PREGUNTA - intentosPasoActivo === 1 ? "intento" : "intentos"})
                     </span>
                   )}
                 </div>
@@ -1580,7 +1665,7 @@ function VistaAlumnoContenido() {
                 {bloqueoSecuencial ? (
                   <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl px-4 py-3 text-xs sm:text-sm text-indigo-950 flex items-center justify-between gap-2">
                     <span>
-                      🔒 <strong>Progreso secuencial activo:</strong> responde y domina cada pregunta en orden para desbloquear la siguiente.
+                      🔒 <strong>Progreso secuencial activo:</strong> alcanza al menos <em>Bajamente Conseguido</em> (o agota los 3 intentos) para desbloquear la siguiente.
                     </span>
                     <span className="font-extrabold whitespace-nowrap">
                       Paso {maxPasoDesbloqueado + 1} / {pasosSecuenciales.length}
@@ -1588,18 +1673,18 @@ function VistaAlumnoContenido() {
                   </div>
                 ) : (
                   <div className="bg-slate-100 border border-slate-200 rounded-2xl px-4 py-3 text-xs sm:text-sm text-slate-800">
-                    🔓 <strong>Avance libre:</strong> puedes responder en el orden que prefieras, pedir revisión individual de cada pregunta sin gastar intentos y entregar al terminar.
+                    🔓 <strong>Avance libre:</strong> puedes responder en el orden que prefieras, pedir revisión individual de cada pregunta (máx. {MAX_INTENTOS_POR_PREGUNTA} intentos) y entregar al terminar.
                   </div>
                 )}
 
                 {(actividad.preguntas_literales || []).map((item, idx) => {
                   const corr = evaluacion?.correcciones_literales?.[idx];
                   const idxGlobal = indiceGlobalLiteral(idx);
+                  const pasoLit = pasosSecuenciales[idxGlobal];
                   const desbloqueada = !bloqueoSecuencial || idxGlobal <= maxPasoDesbloqueado;
-                  const dominada = estaPasoDominado(
-                    evaluacion,
-                    pasosSecuenciales[idxGlobal]
-                  );
+                  const intentosLit = intentosPorPaso[`lit-${idx}`] || 0;
+                  const agotadoLit = intentosLit >= MAX_INTENTOS_POR_PREGUNTA;
+                  const superadaLit = estaPasoSuperadoParaAvanzar(evaluacion, pasoLit);
 
                   return (
                     <div
@@ -1614,41 +1699,41 @@ function VistaAlumnoContenido() {
                         <label className="block text-base font-bold text-slate-900 leading-snug">
                           L{idx + 1}. {item.pregunta}
                         </label>
-                        {dominada ? (
+                        {superadaLit ? (
                           <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300 shrink-0">
-                            ✅ Dominada
+                            {agotadoLit && !estaPasoPleno(evaluacion, pasoLit)
+                              ? `⏭️ ${intentosLit}/${MAX_INTENTOS_POR_PREGUNTA} intentos`
+                              : "✅ Superada"}
                           </span>
                         ) : !desbloqueada ? (
                           <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 shrink-0">
                             🔒 Bloqueada
                           </span>
-                        ) : !bloqueoSecuencial && !bloqueado ? (
+                        ) : !bloqueoSecuencial && !bloqueado && !agotadoLit ? (
                           <button
                             type="button"
                             disabled={ocupado || !respLiterales[idx]?.trim()}
-                            onClick={() =>
-                              comprobarPasoIndividual(pasosSecuenciales[idxGlobal])
-                            }
+                            onClick={() => comprobarPasoIndividual(pasoLit)}
                             className="text-xs font-bold px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 disabled:opacity-40 cursor-pointer shrink-0"
                           >
-                            🔍 Comprobar L{idx + 1}
+                            🔍 Comprobar L{idx + 1} ({intentosLit}/{MAX_INTENTOS_POR_PREGUNTA})
                           </button>
                         ) : (
                           <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-950 shrink-0">
-                            ✍️ Activa
+                            ✍️ Activa ({intentosLit}/{MAX_INTENTOS_POR_PREGUNTA})
                           </span>
                         )}
                       </div>
 
                       <textarea
                         rows={2}
-                        disabled={bloqueado || !desbloqueada}
+                        disabled={bloqueado || !desbloqueada || agotadoLit}
                         onPaste={bloquearPegado}
                         onDrop={bloquearPegado}
                         placeholder={
                           desbloqueada
                             ? "Redacta una oración completa (pegar deshabilitado)..."
-                            : "🔒 Supera la pregunta anterior en Comprensión y Expresión para desbloquear esta casilla."
+                            : "🔒 Supera la pregunta anterior para desbloquear esta casilla."
                         }
                         value={respLiterales[idx] || ""}
                         onChange={(e) => {
@@ -1671,11 +1756,11 @@ function VistaAlumnoContenido() {
                 {(actividad.preguntas_inferenciales || []).map((item, idx) => {
                   const corr = evaluacion?.correcciones_inferenciales?.[idx];
                   const idxGlobal = indiceGlobalInferencial(idx);
+                  const pasoInf = pasosSecuenciales[idxGlobal];
                   const desbloqueada = !bloqueoSecuencial || idxGlobal <= maxPasoDesbloqueado;
-                  const dominada = estaPasoDominado(
-                    evaluacion,
-                    pasosSecuenciales[idxGlobal]
-                  );
+                  const intentosInf = intentosPorPaso[`inf-${idx}`] || 0;
+                  const agotadoInf = intentosInf >= MAX_INTENTOS_POR_PREGUNTA;
+                  const superadaInf = estaPasoSuperadoParaAvanzar(evaluacion, pasoInf);
 
                   return (
                     <div
@@ -1690,41 +1775,41 @@ function VistaAlumnoContenido() {
                         <label className="block text-base font-bold text-slate-900 leading-snug">
                           I{idx + 1}. {item.pregunta}
                         </label>
-                        {dominada ? (
+                        {superadaInf ? (
                           <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300 shrink-0">
-                            ✅ Dominada
+                            {agotadoInf && !estaPasoPleno(evaluacion, pasoInf)
+                              ? `⏭️ ${intentosInf}/${MAX_INTENTOS_POR_PREGUNTA} intentos`
+                              : "✅ Superada"}
                           </span>
                         ) : !desbloqueada ? (
                           <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 shrink-0">
                             🔒 Bloqueada
                           </span>
-                        ) : !bloqueoSecuencial && !bloqueado ? (
+                        ) : !bloqueoSecuencial && !bloqueado && !agotadoInf ? (
                           <button
                             type="button"
                             disabled={ocupado || !respInferenciales[idx]?.trim()}
-                            onClick={() =>
-                              comprobarPasoIndividual(pasosSecuenciales[idxGlobal])
-                            }
+                            onClick={() => comprobarPasoIndividual(pasoInf)}
                             className="text-xs font-bold px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 disabled:opacity-40 cursor-pointer shrink-0"
                           >
-                            🔍 Comprobar I{idx + 1}
+                            🔍 Comprobar I{idx + 1} ({intentosInf}/{MAX_INTENTOS_POR_PREGUNTA})
                           </button>
                         ) : (
                           <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-950 shrink-0">
-                            ✍️ Activa
+                            ✍️ Activa ({intentosInf}/{MAX_INTENTOS_POR_PREGUNTA})
                           </span>
                         )}
                       </div>
 
                       <textarea
                         rows={2}
-                        disabled={bloqueado || !desbloqueada}
+                        disabled={bloqueado || !desbloqueada || agotadoInf}
                         onPaste={bloquearPegado}
                         onDrop={bloquearPegado}
                         placeholder={
                           desbloqueada
                             ? "Redacta tu respuesta razonada (pegar deshabilitado)..."
-                            : "🔒 Supera la pregunta anterior en Comprensión y Expresión para desbloquear esta casilla."
+                            : "🔒 Supera la pregunta anterior para desbloquear esta casilla."
                         }
                         value={respInferenciales[idx] || ""}
                         onChange={(e) => {
@@ -1767,23 +1852,26 @@ function VistaAlumnoContenido() {
                           }`}
                         >
                           {!resumenDesbloqueado
-                            ? "🔒 Bloqueado hasta superar las preguntas"
+                            ? "🔒 Bloqueado hasta completar las preguntas"
                             : `${palabrasActualesResumen} / ${minPalabrasResumen} palabras ${
                                 resumenCumpleMinimo ? "✓" : `(faltan ${palabrasFaltantes})`
                               }`}
                         </span>
-                        {!bloqueoSecuencial && !bloqueado && (
-                          <button
-                            type="button"
-                            disabled={ocupado || !resumenCumpleMinimo}
-                            onClick={() =>
-                              comprobarPasoIndividual(pasosSecuenciales[indiceGlobalResumen])
-                            }
-                            className="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 disabled:opacity-40 cursor-pointer shrink-0"
-                          >
-                            🔍 Comprobar resumen
-                          </button>
-                        )}
+                        {!bloqueoSecuencial &&
+                          !bloqueado &&
+                          (intentosPorPaso["resumen"] || 0) < MAX_INTENTOS_POR_PREGUNTA && (
+                            <button
+                              type="button"
+                              disabled={ocupado || !resumenCumpleMinimo}
+                              onClick={() =>
+                                comprobarPasoIndividual(pasosSecuenciales[indiceGlobalResumen])
+                              }
+                              className="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 disabled:opacity-40 cursor-pointer shrink-0"
+                            >
+                              🔍 Comprobar resumen ({intentosPorPaso["resumen"] || 0}/
+                              {MAX_INTENTOS_POR_PREGUNTA})
+                            </button>
+                          )}
                       </div>
                     </div>
 
@@ -1794,13 +1882,17 @@ function VistaAlumnoContenido() {
 
                     <textarea
                       rows={5}
-                      disabled={bloqueado || !resumenDesbloqueado}
+                      disabled={
+                        bloqueado ||
+                        !resumenDesbloqueado ||
+                        (intentosPorPaso["resumen"] || 0) >= MAX_INTENTOS_POR_PREGUNTA
+                      }
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder={
                         resumenDesbloqueado
                           ? `Escribe aquí tu resumen con tus propias palabras (mínimo ${minPalabrasResumen} palabras, pegar deshabilitado)...`
-                          : "🔒 Supera todas las preguntas anteriores para desbloquear el resumen final."
+                          : "🔒 Completa todas las preguntas anteriores para desbloquear el resumen final."
                       }
                       value={respResumen}
                       onChange={(e) => setRespResumen(e.target.value)}
@@ -1829,7 +1921,7 @@ function VistaAlumnoContenido() {
             {!bloqueado && (
               <div className="space-y-3 pt-2">
                 {bloqueoSecuencial ? (
-                  !todosLosPasosDominados ? (
+                  !todosLosPasosCompletados ? (
                     <button
                       type="button"
                       disabled={deshabilitarComprobarPaso}
@@ -1838,27 +1930,37 @@ function VistaAlumnoContenido() {
                     >
                       {corrigiendoPaso
                         ? "Analizando esta respuesta..."
+                        : intentosPasoAEnviarAgotados
+                        ? `🔒 Intentos agotados en este paso (${MAX_INTENTOS_POR_PREGUNTA}/${MAX_INTENTOS_POR_PREGUNTA})`
                         : pasoAEnviar?.tipo === "resumen" && !resumenCumpleMinimo
                         ? `🔒 Completa el resumen (faltan ${palabrasFaltantes} palabras)`
                         : `🔍 Comprobar paso ${
                             (modoSecuencial ? indicePasoSeguro : maxPasoDesbloqueado) + 1
-                          } de ${pasosSecuenciales.length} (no gasta intentos)`}
+                          } de ${pasosSecuenciales.length} (intento ${
+                            intentosPasoAEnviar + 1
+                          }/${MAX_INTENTOS_POR_PREGUNTA})`}
                     </button>
                   ) : (
                     <div className="flex flex-col sm:flex-row gap-3">
-                      <button
-                        type="button"
-                        disabled={ocupado}
-                        onClick={() => comprobarPasoIndividual()}
-                        className="sm:w-1/3 py-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 font-bold text-xs sm:text-sm transition cursor-pointer"
-                      >
-                        {corrigiendoPaso ? "Revisando..." : "🔍 Revisar último paso"}
-                      </button>
+                      {!intentosPasoAEnviarAgotados && (
+                        <button
+                          type="button"
+                          disabled={ocupado}
+                          onClick={() => comprobarPasoIndividual()}
+                          className="sm:w-1/3 py-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 font-bold text-xs sm:text-sm transition cursor-pointer"
+                        >
+                          {corrigiendoPaso
+                            ? "Revisando..."
+                            : `🔍 Mejorar paso (${intentosPasoAEnviar}/${MAX_INTENTOS_POR_PREGUNTA})`}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={ocupado}
                         onClick={entregarActividadCompleta}
-                        className="sm:w-2/3 py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-400 text-white font-extrabold text-sm sm:text-base shadow-sm transition cursor-pointer"
+                        className={`${
+                          intentosPasoAEnviarAgotados ? "w-full" : "sm:w-2/3"
+                        } py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-400 text-white font-extrabold text-sm sm:text-base shadow-sm transition cursor-pointer`}
                       >
                         {enviandoGlobal
                           ? "Enviando entrega global al profesor..."

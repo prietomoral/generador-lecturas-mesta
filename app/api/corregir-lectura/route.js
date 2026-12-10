@@ -119,10 +119,10 @@ function analizarFormaObjetiva(respuestaRaw) {
   };
 }
 
-function sanitizarConsejoRedaccion(consejo, analisis) {
+function sanitizarConsejoRedaccion(consejo, analisis, respuestaAlumnoRaw = "") {
   let texto = (consejo || "").trim();
   if (!texto) {
-    return "Revisa la ortografía, la acentuación y la claridad de tu oración.";
+    return "La construcción de la oración es correcta y comprensible.";
   }
 
   if (analisis?.terminaPuntuacion) {
@@ -143,11 +143,25 @@ function sanitizarConsejoRedaccion(consejo, analisis) {
       .trim();
   }
 
+  // Filtro anti-alucinaciones: si la IA cita entre comillas una palabra supuestamente errónea
+  // que NO aparece literalmente en lo que escribió el alumno, eliminamos esa frase inventada.
+  const respuestaMinus = (respuestaAlumnoRaw || "").toLowerCase();
+  const frases = texto.match(/[^.!?]+[.!?]?/g) || [texto];
+  const frasesValidas = frases.filter((frase) => {
+    const citas = [...frase.matchAll(/['"«]([^'"»]{2,25})['"»]/g)].map((m) =>
+      m[1].toLowerCase().trim()
+    );
+    if (citas.length === 0) return true;
+    return citas.some((palabraCitada) => respuestaMinus.includes(palabraCitada));
+  });
+
+  texto = frasesValidas.join(" ").trim();
+
   return (
     texto ||
     (analisis?.evasiva
-      ? "Cuando redactes tu respuesta con la información del texto, recuerda cuidar las tildes y la construcción de la oración."
-      : "La puntuación y la mayúscula inicial son correctas; procura ampliar la explicación con vocabulario preciso del texto.")
+      ? "Redacta una oración completa usando información del texto y cuidando la ortografía."
+      : "Buena expresión escrita: la oración está bien construida y es clara.")
   );
 }
 
@@ -156,7 +170,10 @@ function normalizarResultado(
   analisisLit,
   analisisInf,
   analisisRes,
-  incluyeResumen
+  incluyeResumen,
+  respuestasLitRaw = [],
+  respuestasInfRaw = [],
+  respuestaResRaw = ""
 ) {
   if (!data) return null;
 
@@ -164,7 +181,7 @@ function normalizarResultado(
     ? data.nivel_global
     : "Bajamente Conseguido";
 
-  const normalizarItem = (item, analisis) => {
+  const normalizarItem = (item, analisis, respuestaRaw = "") => {
     const forzarNoConseguido = Boolean(analisis?.vacia || analisis?.evasiva);
 
     const comp = forzarNoConseguido
@@ -193,7 +210,11 @@ function normalizarResultado(
       pista_comprension:
         (item?.pista_comprension || "").trim() ||
         "Relee con atención el fragmento del texto relacionado con la pregunta y compáralo con lo que has escrito.",
-      consejo_redaccion: sanitizarConsejoRedaccion(item?.consejo_redaccion, analisis),
+      consejo_redaccion: sanitizarConsejoRedaccion(
+        item?.consejo_redaccion,
+        analisis,
+        respuestaRaw
+      ),
     };
   };
 
@@ -203,14 +224,14 @@ function normalizarResultado(
     : [];
 
   const correcciones_literales = analisisLit.map((analisis, i) =>
-    normalizarItem(litRaw[i], analisis)
+    normalizarItem(litRaw[i], analisis, respuestasLitRaw?.[i] || "")
   );
   const correcciones_inferenciales = analisisInf.map((analisis, i) =>
-    normalizarItem(infRaw[i], analisis)
+    normalizarItem(infRaw[i], analisis, respuestasInfRaw?.[i] || "")
   );
   const correccion_resumen =
     incluyeResumen && data.correccion_resumen
-      ? normalizarItem(data.correccion_resumen, analisisRes)
+      ? normalizarItem(data.correccion_resumen, analisisRes, respuestaResRaw)
       : null;
 
   const todosEvasivos =
@@ -245,7 +266,7 @@ function normalizarResultado(
 }
 
 function construirSystemPrompt(numLit, numInf, incluyeResumen) {
-  const ejemploItem = `{"nivel_comprension":"Conseguido","nivel_expresion":"Bajamente Conseguido","estado":"Parcial","pista_comprension":"En tu respuesta mencionas bien X, pero te falta explicar Y según el texto.","consejo_redaccion":"Revisa la tilde en 'además' y enlaza mejor las ideas con un conector."}`;
+  const ejemploItem = `{"nivel_comprension":"Conseguido","nivel_expresion":"Conseguido","estado":"Correcta","pista_comprension":"En tu respuesta explicas bien la idea principal del párrafo.","consejo_redaccion":"Buena redacción: oración clara, bien puntuada y sin faltas de ortografía."}`;
 
   const ejemploLit =
     numLit > 0 ? Array.from({ length: numLit }, () => ejemploItem).join(",") : "";
@@ -256,28 +277,28 @@ function construirSystemPrompt(numLit, numInf, incluyeResumen) {
     : `,"correccion_resumen":null`;
 
   return `Eres un ENTRENADOR PERSONAL DE COMPETENCIA LINGÜÍSTICA (Comprensión y Expresión Escrita) del IESO Sierra la Mesta (Extremadura).
-Tu función es evaluar con rigor y exactitud verificable la respuesta real del alumno/a frente al texto y a la respuesta modelo, SIN revelar nunca la solución literal ni redactar por él/ella.
+Tu función es evaluar con rigor y criterio docente realista la respuesta del alumno/a frente al texto y a la respuesta modelo, SIN revelar nunca la solución literal ni redactar por él/ella.
 
 REGLAS ESTRICTAS DE VERIFICACIÓN (CERO ALUCINACIONES):
 1. Cada pregunta incluye una línea "[Verificación formal automática]". OBEDÉCELA AL 100%:
-   - Si dice "Punto/signo final: SÍ", TIENES PROHIBIDO decir que falta el punto final.
-   - Si dice "Mayúscula inicial: SÍ", TIENES PROHIBIDO decir que falta mayúscula al empezar.
-   - Señala ÚNICAMENTE errores reales que existan literalmente en la cadena escrita por el alumno/a (por ejemplo, una palabra concreta sin tilde como 'se' en lugar de 'sé', una falta de ortografía real o una frase incompleta).
+  - Si dice "Punto/signo final: SÍ", TIENES PROHIBIDO decir que falta el punto final.
+  - Si dice "Mayúscula inicial: SÍ", TIENES PROHIBIDO decir que falta mayúscula al empezar.
+  - Antes de señalar una falta de ortografía o tilde, verifica letra por letra que esa palabra mal escrita aparezca EXACTAMENTE así en "Respuesta escrita por el alumno/a". NUNCA inventes faltas ni tildes que no estén en el texto del alumno.
 2. Si la respuesta está en blanco o es evasiva ("no sé", "no lo se", "ni idea", "asdf"), DEBES poner "No conseguido" tanto en "nivel_comprension" como en "nivel_expresion".
-3. Evalúa por separado:
-   - "nivel_comprension": fidelidad, exactitud y profundidad respecto a la información del texto y la respuesta modelo.
-   - "nivel_expresion": ortografía real, tildes reales, mayúscula inicial, puntuación final, concordancia gramatical y construcción de oración completa.
+3. Evalúa por separado con criterio docente justo (especialmente en 3.º y 4.º ESO):
+  - "nivel_comprension": fidelidad y exactitud respecto al texto y la respuesta modelo. No penalices si usa sinónimos o redacta con sus propias palabras.
+  - "nivel_expresion": Si la oración tiene sujeto y predicado coherentes, empieza por mayúscula, acaba en punto y NO tiene faltas de ortografía reales, asigna "Conseguido" o "Altamente Conseguido". No bajes la nota de expresión por cuestiones subjetivas de estilo.
 4. Usa SOLO estos 4 niveles exactos: "No conseguido", "Bajamente Conseguido", "Conseguido", "Altamente Conseguido".
 5. Usa SOLO estos 3 valores en "estado": "Correcta", "Parcial" o "A mejorar".
 6. En "pista_comprension" (2-3 frases): refiere brevemente lo que el alumno escribió, indica qué acierta o qué idea le falta y dale una pista concreta para localizarlo o deducirlo en el texto, SIN dar la respuesta hecha.
-7. En "consejo_redaccion" (1-2 frases): comenta solo aspectos reales de la redacción del alumno/a sin inventar fallos inexistentes.
+7. En "consejo_redaccion" (1-2 frases): comenta solo errores reales presentes en la respuesta del alumno/a. Si la redacción es correcta, felicítalo brevemente sin inventar fallos artificiales.
 8. CARDINALIDAD OBLIGATORIA:
-   - "correcciones_literales" DEBE tener EXACTAMENTE ${numLit} elemento(s)${numLit === 0 ? " (array vacío [])" : ""}.
-   - "correcciones_inferenciales" DEBE tener EXACTAMENTE ${numInf} elemento(s)${numInf === 0 ? " (array vacío [])" : ""}.
-   - "correccion_resumen" DEBE ser ${incluyeResumen ? "un objeto de evaluación" : "null"}.
+  - "correcciones_literales" DEBE tener EXACTAMENTE ${numLit} elemento(s)${numLit === 0 ? " (array vacío [])" : ""}.
+  - "correcciones_inferenciales" DEBE tener EXACTAMENTE ${numInf} elemento(s)${numInf === 0 ? " (array vacío [])" : ""}.
+  - "correccion_resumen" DEBE ser ${incluyeResumen ? "un objeto de evaluación" : "null"}.
 
 Devuelve SOLO un JSON válido (sin texto antes ni después, ni bloques \`\`\`) con esta estructura exacta:
-{"nivel_global":"Bajamente Conseguido","nivel_comprension_global":"Conseguido","nivel_expresion_global":"Bajamente Conseguido","comentario_general":"Valoración breve y motivadora del trabajo.","correcciones_literales":[${ejemploLit}],"correcciones_inferenciales":[${ejemploInf}]${ejemploResumen}}`;
+{"nivel_global":"Conseguido","nivel_comprension_global":"Conseguido","nivel_expresion_global":"Conseguido","comentario_general":"Valoración breve y motivadora del trabajo.","correcciones_literales":[${ejemploLit}],"correcciones_inferenciales":[${ejemploInf}]${ejemploResumen}}`;
 }
 
 export async function POST(request) {
@@ -390,12 +411,8 @@ ${bloqueLiterales ? `--- LITERALES (${numLit}) ---\n${bloqueLiterales}` : ""}
 ${bloqueInferenciales ? `\n--- INFERENCIALES (${numInf}) ---\n${bloqueInferenciales}` : ""}${bloqueResumen}
 `.trim();
 
-    const promptLigero = `
-Nivel educativo: ${edad || "ESO"} | Intento: ${intentoActual || 1}/10 | Lectura: "${titulo}"
-RESPUESTAS A EVALUAR (devuelve exactamente ${numLit} en correcciones_literales, ${numInf} en correcciones_inferenciales y correccion_resumen=${requiereResumen ? "objeto" : "null"}):
-${bloqueLiterales ? `--- LITERALES (${numLit}) ---\n${bloqueLiterales}` : ""}
-${bloqueInferenciales ? `\n--- INFERENCIALES (${numInf}) ---\n${bloqueInferenciales}` : ""}${bloqueResumen}
-`.trim();
+    // Incluimos también el texto de referencia para evitar falsos errores léxicos
+    const promptLigero = promptCompleto;
 
     const resultadoBruto = await ejecutarCascadaIA({
       tarea: "corregir",
@@ -433,7 +450,10 @@ ${bloqueInferenciales ? `\n--- INFERENCIALES (${numInf}) ---\n${bloqueInferencia
         analisisLit,
         analisisInf,
         analisisRes,
-        requiereResumen
+        requiereResumen,
+        respuestasAlumnoLiterales,
+        respuestasAlumnoInferenciales,
+        respuestaAlumnoResumen
       )
     );
   } catch (error) {

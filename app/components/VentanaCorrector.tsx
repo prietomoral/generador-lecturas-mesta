@@ -39,9 +39,11 @@ interface VentanaCorrectorProps {
 }
 
 type PasoSecuencial =
-  | { tipo: "literal"; indice: number; pregunta: Pregunta; etiqueta: string }
-  | { tipo: "inferencial"; indice: number; pregunta: Pregunta; etiqueta: string }
-  | { tipo: "resumen"; etiqueta: string };
+  | { tipo: "literal"; indice: number; pregunta: Pregunta; etiqueta: string; clave: string }
+  | { tipo: "inferencial"; indice: number; pregunta: Pregunta; etiqueta: string; clave: string }
+  | { tipo: "resumen"; etiqueta: string; clave: string };
+
+const MAX_INTENTOS_POR_PREGUNTA = 5;
 
 const NIVELES_ESCALA = [
   "No conseguido",
@@ -50,7 +52,15 @@ const NIVELES_ESCALA = [
   "Altamente Conseguido",
 ];
 
-function esNivelDominado(nivel?: string): boolean {
+function esNivelAprobadoParaAvanzar(nivel?: string): boolean {
+  return (
+    nivel === "Bajamente Conseguido" ||
+    nivel === "Conseguido" ||
+    nivel === "Altamente Conseguido"
+  );
+}
+
+function esNivelPleno(nivel?: string): boolean {
   return nivel === "Conseguido" || nivel === "Altamente Conseguido";
 }
 
@@ -96,6 +106,7 @@ export default function VentanaCorrector({
 
   const [modoSecuencial, setModoSecuencial] = useState(bloqueoSecuencial);
   const [pasoActual, setPasoActual] = useState(0);
+  const [intentosPorPaso, setIntentosPorPaso] = useState<Record<string, number>>({});
 
   if (!abierta) return null;
 
@@ -110,16 +121,24 @@ export default function VentanaCorrector({
       tipo: "literal" as const,
       indice: i,
       pregunta: p,
+      clave: `lit-${i}`,
       etiqueta: `Comprensión Literal · Pregunta ${i + 1} de ${preguntasLiterales.length}`,
     })),
     ...preguntasInferenciales.map((p, i) => ({
       tipo: "inferencial" as const,
       indice: i,
       pregunta: p,
+      clave: `inf-${i}`,
       etiqueta: `Comprensión Inferencial · Pregunta ${i + 1} de ${preguntasInferenciales.length}`,
     })),
     ...(requiereResumen
-      ? [{ tipo: "resumen" as const, etiqueta: "Actividad Final · Redacción de Resumen" }]
+      ? [
+          {
+            tipo: "resumen" as const,
+            clave: "resumen",
+            etiqueta: "Actividad Final · Redacción de Resumen",
+          },
+        ]
       : []),
   ];
 
@@ -154,15 +173,30 @@ export default function VentanaCorrector({
   };
 
   const corrPasoActivo = obtenerCorreccionPaso(pasoActivo);
-  const pasoActivoDominado = Boolean(
-    corrPasoActivo &&
-      esNivelDominado(corrPasoActivo.nivel_comprension) &&
-      esNivelDominado(corrPasoActivo.nivel_expresion)
+  const intentosPasoActivo = pasoActivo ? intentosPorPaso[pasoActivo.clave] || 0 : 0;
+  const intentosAgotados = intentosPasoActivo >= MAX_INTENTOS_POR_PREGUNTA;
+
+  const mediaPasoActivo = corrPasoActivo
+    ? corrPasoActivo.nivel_media ||
+      calcularMediaNiveles(corrPasoActivo.nivel_comprension, corrPasoActivo.nivel_expresion)
+    : "No conseguido";
+
+  // Permite avanzar si saca al menos "Bajamente Conseguido" O si ya agotó los 5 intentos
+  const pasoActivoSuperado = Boolean(
+    corrPasoActivo && esNivelAprobadoParaAvanzar(mediaPasoActivo)
   );
+  const pasoActivoPleno = Boolean(
+    corrPasoActivo &&
+      esNivelPleno(corrPasoActivo.nivel_comprension) &&
+      esNivelPleno(corrPasoActivo.nivel_expresion)
+  );
+  const puedeAvanzarPaso = pasoActivoSuperado || intentosAgotados;
   const esUltimoPaso = indicePasoSeguro >= pasosSecuenciales.length - 1;
 
   const manejarCorreccion = async () => {
     if (modoSecuencial && pasoActivo) {
+      if (intentosAgotados) return;
+
       if (pasoActivo.tipo === "literal" && !respLiterales[pasoActivo.indice]?.trim()) {
         alert("Escribe tu respuesta antes de comprobarla con el entrenador.");
         return;
@@ -196,6 +230,7 @@ export default function VentanaCorrector({
       }
     }
 
+    const siguienteIntentoPaso = pasoActivo ? intentosPasoActivo + 1 : 1;
     setCorrigiendo(true);
     if (!modoSecuencial) {
       setEvaluacion(null);
@@ -208,7 +243,7 @@ export default function VentanaCorrector({
               titulo,
               texto,
               edad,
-              intentoActual: 1,
+              intentoActual: siguienteIntentoPaso,
               preguntas_literales:
                 pasoActivo.tipo === "literal" ? [pasoActivo.pregunta] : [],
               preguntas_inferenciales:
@@ -258,6 +293,11 @@ export default function VentanaCorrector({
       }
 
       if (modoSecuencial && pasoActivo) {
+        setIntentosPorPaso((prev) => ({
+          ...prev,
+          [pasoActivo.clave]: siguienteIntentoPaso,
+        }));
+
         setEvaluacion((prev) => {
           const base: ResultadoCorreccion = prev || {
             nivel_global: data.nivel_global,
@@ -390,7 +430,7 @@ export default function VentanaCorrector({
   const deshabilitarBotonEnviar =
     corrigiendo ||
     (modoSecuencial
-      ? pasoActivo?.tipo === "resumen" && !resumenCumpleMinimo
+      ? intentosAgotados || (pasoActivo?.tipo === "resumen" && !resumenCumpleMinimo)
       : !resumenCumpleMinimo);
 
   return (
@@ -551,12 +591,23 @@ export default function VentanaCorrector({
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5">
                   <div className="flex items-center justify-between text-xs sm:text-sm font-bold text-slate-800">
                     <span>
-                      🎯 Avance secuencial por dominio · Paso {indicePasoSeguro + 1} de{" "}
+                      🎯 Avance secuencial · Paso {indicePasoSeguro + 1} de{" "}
                       {pasosSecuenciales.length}
                     </span>
-                    <span className="text-indigo-700">
-                      {Math.round(((indicePasoSeguro + 1) / pasosSecuenciales.length) * 100)}%
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
+                          intentosAgotados
+                            ? "bg-rose-100 text-rose-900 border-rose-300"
+                            : "bg-white text-slate-800 border-slate-300"
+                        }`}
+                      >
+                        Intentos: {intentosPasoActivo}/{MAX_INTENTOS_POR_PREGUNTA}
+                      </span>
+                      <span className="text-indigo-700">
+                        {Math.round(((indicePasoSeguro + 1) / pasosSecuenciales.length) * 100)}%
+                      </span>
+                    </div>
                   </div>
                   <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
                     <div
@@ -567,7 +618,7 @@ export default function VentanaCorrector({
                     />
                   </div>
                   <p className="text-xs text-slate-600">
-                    Alcanza al menos <strong>Conseguido</strong> tanto en Comprensión como en Expresión escrita para desbloquear la siguiente pregunta.
+                    Alcanza al menos <strong>Bajamente Conseguido</strong> para desbloquear la siguiente pregunta (dispones de un máximo de <strong>{MAX_INTENTOS_POR_PREGUNTA} correcciones</strong> por pregunta).
                   </p>
                 </div>
 
@@ -581,6 +632,7 @@ export default function VentanaCorrector({
                     </label>
                     <textarea
                       rows={3}
+                      disabled={intentosAgotados}
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder="Redacta una oración completa con tus propias palabras (pegar deshabilitado)..."
@@ -590,7 +642,7 @@ export default function VentanaCorrector({
                         copia[pasoActivo.indice] = e.target.value;
                         setRespLiterales(copia);
                       }}
-                      className="w-full bg-white border border-slate-300 rounded-xl p-3.5 text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
+                      className="w-full bg-white disabled:bg-slate-100 disabled:text-slate-600 border border-slate-300 rounded-xl p-3.5 text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
                     />
                     {corrPasoActivo &&
                       renderBloqueFeedbackEstructurado(
@@ -611,6 +663,7 @@ export default function VentanaCorrector({
                     </label>
                     <textarea
                       rows={3}
+                      disabled={intentosAgotados}
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder="Redacta tu respuesta razonada con tus propias palabras (pegar deshabilitado)..."
@@ -620,7 +673,7 @@ export default function VentanaCorrector({
                         copia[pasoActivo.indice] = e.target.value;
                         setRespInferenciales(copia);
                       }}
-                      className="w-full bg-white border border-slate-300 rounded-xl p-3.5 text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
+                      className="w-full bg-white disabled:bg-slate-100 disabled:text-slate-600 border border-slate-300 rounded-xl p-3.5 text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
                     />
                     {corrPasoActivo &&
                       renderBloqueFeedbackEstructurado(
@@ -654,12 +707,13 @@ export default function VentanaCorrector({
                     </label>
                     <textarea
                       rows={5}
+                      disabled={intentosAgotados}
                       onPaste={bloquearPegado}
                       onDrop={bloquearPegado}
                       placeholder={`Escribe aquí tu resumen con tus propias palabras (mínimo ${resumenMinPalabras} palabras, pegar deshabilitado)...`}
                       value={respResumen}
                       onChange={(e) => setRespResumen(e.target.value)}
-                      className="w-full bg-white border border-amber-300 rounded-xl p-3.5 text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600"
+                      className="w-full bg-white disabled:bg-slate-100 disabled:text-slate-600 border border-amber-300 rounded-xl p-3.5 text-base leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600"
                     />
                     {!resumenCumpleMinimo && (
                       <p className="text-xs sm:text-sm font-bold text-amber-950">
@@ -687,10 +741,12 @@ export default function VentanaCorrector({
                     ⬅️ Pregunta anterior
                   </button>
 
-                  {pasoActivoDominado ? (
+                  {puedeAvanzarPaso ? (
                     esUltimoPaso ? (
                       <div className="px-4 py-2.5 rounded-xl bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs sm:text-sm font-extrabold">
-                        🏆 ¡Actividad completada con dominio en ambos indicadores!
+                        {pasoActivoPleno
+                          ? "🏆 ¡Actividad completada con dominio!"
+                          : "🏁 ¡Actividad finalizada!"}
                       </div>
                     ) : (
                       <button
@@ -700,12 +756,21 @@ export default function VentanaCorrector({
                         }
                         className="px-5 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-600 text-white text-xs sm:text-sm font-extrabold shadow-sm transition cursor-pointer"
                       >
-                        ✅ Dominado · Siguiente pregunta ➡️
+                        {pasoActivoPleno
+                          ? "✅ Dominado · Siguiente pregunta ➡️"
+                          : pasoActivoSuperado
+                          ? "👍 Superado · Siguiente pregunta ➡️"
+                          : "⏭️ 5 correcciones completadas · Siguiente pregunta ➡️"}
                       </button>
                     )
                   ) : (
                     <span className="text-xs sm:text-sm font-semibold text-slate-600">
-                      🔒 Alcanza <strong>Conseguido</strong> en Comprensión y Expresión para avanzar
+                      🔒 Alcanza al menos <strong>Bajamente Conseguido</strong> para avanzar (quedan{" "}
+                      <strong>{MAX_INTENTOS_POR_PREGUNTA - intentosPasoActivo}</strong>{" "}
+                      {MAX_INTENTOS_POR_PREGUNTA - intentosPasoActivo === 1
+                        ? "corrección"
+                        : "correcciones"}
+                      )
                     </span>
                   )}
                 </div>
@@ -943,6 +1008,7 @@ export default function VentanaCorrector({
               setRespResumen("");
               setEvaluacion(null);
               setPasoActual(0);
+              setIntentosPorPaso({});
             }}
             className="px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 hover:text-slate-950 cursor-pointer"
           >
@@ -971,7 +1037,9 @@ export default function VentanaCorrector({
               {corrigiendo
                 ? "Analizando..."
                 : modoSecuencial
-                ? "🧭 Comprobar esta respuesta"
+                ? intentosAgotados
+                  ? "🔒 Correcciones agotadas (5/5)"
+                  : `🧭 Comprobar (${intentosPasoActivo}/${MAX_INTENTOS_POR_PREGUNTA})`
                 : !resumenCumpleMinimo
                 ? `🔒 Faltan ${palabrasFaltantes} pal. en el resumen`
                 : "🧭 Probar entrenador IA"}
