@@ -65,19 +65,16 @@ function calcularPuntuacionFinal({
   totalPasos: number;
   tiempoSegundos: number;
 }): DesglosePuntuacion {
-  // 1. Base por calidad de comprensión y expresión (máx. 70 pts)
   let puntosBase = 10;
   if (mediaGlobal === "Altamente Conseguido") puntosBase = 70;
   else if (mediaGlobal === "Conseguido") puntosBase = 60;
   else if (mediaGlobal === "Bajamente Conseguido") puntosBase = 35;
 
-  // 2. Precisión según intentos y revisiones (máx. 15 pts; hacerlo a la primera da los 15 pts completos)
   const entregasExtra = Math.max(0, intentosGlobales - 1);
   const revisionesExtra = Math.max(0, comprobacionesPaso - Math.max(1, totalPasos));
   const penalizacionIntentos = entregasExtra * 4 + revisionesExtra * 2;
   const puntosIntentos = Math.max(0, 15 - penalizacionIntentos);
 
-  // 3. Ritmo de trabajo progresivo según minutos empleados (máx. 15 pts; -1 pt por cada minuto a partir del 5º)
   const minutos = tiempoSegundos / 60;
   const minutosExtra = Math.max(0, Math.floor(minutos - 5));
   const puntosTiempo = Math.max(0, 15 - minutosExtra);
@@ -172,6 +169,7 @@ interface ResultadoCorreccion {
   nivel_comprension_global: string;
   nivel_expresion_global: string;
   comentario_general: string;
+  comentario_alumno?: string;
   correcciones_literales: CorreccionItem[];
   correcciones_inferenciales: CorreccionItem[];
   correccion_resumen?: CorreccionItem | null;
@@ -221,6 +219,10 @@ function VistaAlumnoContenido() {
   const [vistaLectura, setVistaLectura] = useState<"original" | "texto">("original");
   const [avisoPegado, setAvisoPegado] = useState<string | null>(null);
 
+  const [comentarioAlumno, setComentarioAlumno] = useState("");
+  const [guardandoComentario, setGuardandoComentario] = useState(false);
+  const [comentarioGuardadoOk, setComentarioGuardadoOk] = useState(false);
+
   const [modoSecuencial, setModoSecuencial] = useState(true);
   const [pasoActual, setPasoActual] = useState(0);
   const bannerSuperadaRef = useRef<HTMLDivElement | null>(null);
@@ -261,7 +263,6 @@ function VistaAlumnoContenido() {
     evaluacion,
   ]);
 
-  // Cronómetro puro en segundos: se pausa automáticamente mientras la IA está corrigiendo (ocupado)
   useEffect(() => {
     if (!actividad || bloqueado || ocupado) return;
     const intervalo = setInterval(() => {
@@ -270,7 +271,6 @@ function VistaAlumnoContenido() {
     return () => clearInterval(intervalo);
   }, [actividad, bloqueado, ocupado]);
 
-  // Persiste el tiempo acumulado en Supabase si el alumno sale de la pestaña antes de terminar
   useEffect(() => {
     if (!actividad || bloqueado) return;
 
@@ -385,8 +385,6 @@ function VistaAlumnoContenido() {
     return evalData.correccion_resumen || null;
   };
 
-  // Un paso se considera superado para avanzar si saca al menos "Bajamente Conseguido"
-  // O si ha agotado los 3 intentos disponibles para esa pregunta
   const estaPasoSuperadoParaAvanzar = (
     evalData: ResultadoCorreccion | null,
     paso?: PasoSecuencial,
@@ -531,6 +529,7 @@ function VistaAlumnoContenido() {
         const evalPrevia: ResultadoCorreccion | null =
           entregaPrevia.ultima_evaluacion || null;
         setEvaluacion(evalPrevia);
+        setComentarioAlumno(evalPrevia?.comentario_alumno || "");
         setIntentos(entregaPrevia.intentos || 0);
         setComprobacionesPaso(evalPrevia?.metricas_alumno?.comprobaciones_paso || 0);
         const mapaIntentosPrevios = evalPrevia?.metricas_alumno?.intentos_por_paso || {};
@@ -588,6 +587,7 @@ function VistaAlumnoContenido() {
         setRespLiterales(litVacias);
         setRespInferenciales(infVacias);
         setRespResumen("");
+        setComentarioAlumno("");
         setComprobacionesPaso(0);
         setIntentosPorPaso({});
         setTiempoBaseSegundos(0);
@@ -629,7 +629,7 @@ function VistaAlumnoContenido() {
     }
   };
 
-  // 1) Comprobar un paso individual (máximo 3 intentos por pregunta)
+  // 1) Comprobar un paso individual (máximo 5 intentos por pregunta)
   const comprobarPasoIndividual = async (pasoForzado?: PasoSecuencial) => {
     if (!actividad || bloqueado || ocupado) return;
 
@@ -767,6 +767,7 @@ function VistaAlumnoContenido() {
         nivel_global: mediaGlobal,
         nivel_comprension_global: compGlobal,
         nivel_expresion_global: exprGlobal,
+        comentario_alumno: comentarioAlumno.trim() || base.comentario_alumno,
         correcciones_literales: nuevasLit,
         correcciones_inferenciales: nuevasInf,
         correccion_resumen: nuevoRes,
@@ -817,7 +818,7 @@ function VistaAlumnoContenido() {
 
     if (bloqueoSecuencial && !todosLosPasosCompletados) {
       alert(
-        "Debes completar todos los pasos (alcanzando al menos Bajamente Conseguido o agotando los 3 intentos) antes de realizar la entrega final."
+        "Debes completar todos los pasos (alcanzando al menos Bajamente Conseguido o agotando los 5 intentos) antes de realizar la entrega final."
       );
       return;
     }
@@ -864,8 +865,6 @@ function VistaAlumnoContenido() {
       const exprGlobal = data.nivel_expresion_global || data.nivel_global;
       const mediaGlobal = calcularMediaNiveles(compGlobal, exprGlobal);
 
-      // En avance secuencial, si ya completó todos los pasos (con Bajamente Conseguido o 3 intentos),
-      // damos la entrega por completada; en avance libre requiere al menos Bajamente Conseguido.
       const estaSuperada = bloqueoSecuencial
         ? todosLosPasosCompletados
         : esNivelAprobadoParaAvanzar(mediaGlobal);
@@ -910,6 +909,7 @@ function VistaAlumnoContenido() {
         nivel_global: mediaGlobal,
         nivel_comprension_global: compGlobal,
         nivel_expresion_global: exprGlobal,
+        comentario_alumno: comentarioAlumno.trim() || undefined,
         progreso_pasos: {
           dominados: bloqueoSecuencial ? totalPasos : completadosFinal,
           total: totalPasos,
@@ -956,6 +956,37 @@ function VistaAlumnoContenido() {
       alert("Error: " + msg);
     } finally {
       setEnviandoGlobal(false);
+    }
+  };
+
+  // 3) Guardar o actualizar comentario/incidencia del alumno después de entregar
+  const guardarIncidenciaAlumno = async () => {
+    if (!actividad || !evaluacion) return;
+    setGuardandoComentario(true);
+    setComentarioGuardadoOk(false);
+    try {
+      const evalActualizada: ResultadoCorreccion = {
+        ...evaluacion,
+        comentario_alumno: comentarioAlumno.trim() || undefined,
+      };
+      const { error } = await supabase
+        .from("entregas")
+        .update({
+          ultima_evaluacion: evalActualizada,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("actividad_codigo", actividad.codigo)
+        .eq("nombre_alumno", nombreAlumno.trim().slice(0, MAX_ALIAS_CHARS));
+
+      if (error) throw error;
+      setEvaluacion(evalActualizada);
+      setComentarioGuardadoOk(true);
+      setTimeout(() => setComentarioGuardadoOk(false), 4000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "No se pudo guardar el comentario.";
+      alert("Error: " + msg);
+    } finally {
+      setGuardandoComentario(false);
     }
   };
 
@@ -1345,6 +1376,41 @@ function VistaAlumnoContenido() {
               </div>
             )}
 
+            {/* Cuadro post-entrega para reportar incidencias o fallos de corrección al profesor */}
+            <div className="bg-white border-2 border-emerald-300 rounded-2xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs sm:text-sm font-extrabold text-slate-900">
+                  💬 Observaciones o incidencias para el profesor (revisión de corrección IA):
+                </label>
+                {comentarioGuardadoOk && (
+                  <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-300 px-2.5 py-0.5 rounded-full">
+                    ✓ Comentario guardado para tu profesor
+                  </span>
+                )}
+              </div>
+              <textarea
+                rows={2}
+                maxLength={500}
+                placeholder="Si crees que la IA ha corregido mal alguna respuesta o has tenido alguna incidencia, explícalo aquí para que tu profesor lo revise..."
+                value={comentarioAlumno}
+                onChange={(e) => setComentarioAlumno(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  {comentarioAlumno.length}/500 caracteres
+                </span>
+                <button
+                  type="button"
+                  disabled={guardandoComentario}
+                  onClick={guardarIncidenciaAlumno}
+                  className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:bg-slate-400 text-white text-xs font-extrabold transition cursor-pointer"
+                >
+                  {guardandoComentario ? "Guardando..." : "📩 Enviar observación al profesor"}
+                </button>
+              </div>
+            </div>
+
             <div className="bg-emerald-900 text-white rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold flex items-center justify-between gap-2">
               <span>
                 🔒 Tu entrega, tu tiempo y tu puntuación ya están registrados. Puedes revisar tus respuestas abajo o cerrar esta ventana.
@@ -1665,7 +1731,7 @@ function VistaAlumnoContenido() {
                 {bloqueoSecuencial ? (
                   <div className="bg-indigo-50/80 border border-indigo-200 rounded-2xl px-4 py-3 text-xs sm:text-sm text-indigo-950 flex items-center justify-between gap-2">
                     <span>
-                      🔒 <strong>Progreso secuencial activo:</strong> alcanza al menos <em>Bajamente Conseguido</em> (o agota los 3 intentos) para desbloquear la siguiente.
+                      🔒 <strong>Progreso secuencial activo:</strong> alcanza al menos <em>Bajamente Conseguido</em> (o agota los 5 intentos) para desbloquear la siguiente.
                     </span>
                     <span className="font-extrabold whitespace-nowrap">
                       Paso {maxPasoDesbloqueado + 1} / {pasosSecuenciales.length}
@@ -1915,6 +1981,31 @@ function VistaAlumnoContenido() {
                   </div>
                 )}
               </>
+            )}
+
+            {/* Cuadro opcional de incidencias/comentarios antes de entregar */}
+            {!bloqueado && (
+              <div className="bg-slate-50 border border-slate-300 rounded-2xl p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs sm:text-sm font-extrabold text-slate-800">
+                    💬 ¿Alguna incidencia o comentario para el profesor? (Opcional)
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {comentarioAlumno.length}/500
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Si crees que la IA no ha valorado bien alguna respuesta o has tenido algún problema, indícalo aquí para que lo revise tu profesor.
+                </p>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  placeholder="Ej.: En la pregunta I2 mi respuesta dice lo mismo que el texto pero la IA me la marcó como No conseguido..."
+                  value={comentarioAlumno}
+                  onChange={(e) => setComentarioAlumno(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded-xl p-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600"
+                />
+              </div>
             )}
 
             {/* Botonera inferior */}

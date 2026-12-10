@@ -40,8 +40,12 @@ interface EntregaAlumno {
   nivel_expresion?: string | null;
   superada: boolean;
   ultima_evaluacion?: {
-    puntuacion?: number;
+    puntuacion?: number | { total?: number };
+    comentario_alumno?: string;
     progreso_pasos?: ProgresoPasos;
+    metricas_alumno?: {
+      puntuacion?: { total?: number };
+    };
   } | null;
   updated_at: string;
 }
@@ -56,11 +60,13 @@ function obtenerPuntuacionAlumno(e: EntregaAlumno): number {
   if (typeof e.puntuacion === "number" && !Number.isNaN(e.puntuacion)) {
     return Number(e.puntuacion.toFixed(1));
   }
-  if (
-    typeof e.ultima_evaluacion?.puntuacion === "number" &&
-    !Number.isNaN(e.ultima_evaluacion.puntuacion)
-  ) {
-    return Number(e.ultima_evaluacion.puntuacion.toFixed(1));
+  const puntEval = e.ultima_evaluacion?.puntuacion;
+  if (typeof puntEval === "number" && !Number.isNaN(puntEval)) {
+    return Number(puntEval.toFixed(1));
+  }
+  const puntMetricas = e.ultima_evaluacion?.metricas_alumno?.puntuacion?.total;
+  if (typeof puntMetricas === "number" && !Number.isNaN(puntMetricas)) {
+    return Number((puntMetricas / 10).toFixed(1));
   }
 
   const nivelComp = e.nivel_comprension || e.nivel_logro;
@@ -86,6 +92,7 @@ export default function PanelSeguimientoClase({
   const [entregas, setEntregas] = useState<EntregaAlumno[]>([]);
   const [cargando, setCargando] = useState(false);
   const [copiado, setCopiado] = useState(false);
+  const [alumnoIncidenciaAbierta, setAlumnoIncidenciaAbierta] = useState<string | null>(null);
 
   const enlaceAlumno =
     typeof window !== "undefined"
@@ -136,7 +143,6 @@ export default function PanelSeguimientoClase({
     };
   }, [codigoActividad, cargarEntregas]);
 
-  // Ordenar de mayor a menor puntuación (ranking)
   const rankingOrdenado = useMemo(() => {
     return [...entregas]
       .map((item) => ({
@@ -153,6 +159,12 @@ export default function PanelSeguimientoClase({
         return a.intentos - b.intentos;
       });
   }, [entregas]);
+
+  const incidenciasAlumnos = useMemo(() => {
+    return rankingOrdenado.filter(
+      (item) => Boolean(item.ultima_evaluacion?.comentario_alumno?.trim())
+    );
+  }, [rankingOrdenado]);
 
   const copiarEnlace = () => {
     navigator.clipboard.writeText(enlaceAlumno);
@@ -210,6 +222,14 @@ export default function PanelSeguimientoClase({
             >
               {bloqueoSecuencial ? "🔒 Avance secuencial" : "🔓 Avance libre"}
             </span>
+            {incidenciasAlumnos.length > 0 && (
+              <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-amber-100 text-amber-950 border border-amber-400">
+                💬 {incidenciasAlumnos.length}{" "}
+                {incidenciasAlumnos.length === 1
+                  ? "incidencia reportada"
+                  : "incidencias reportadas"}
+              </span>
+            )}
           </div>
         </div>
 
@@ -241,146 +261,210 @@ export default function PanelSeguimientoClase({
           o proyecta el código <strong>{codigoActividad}</strong>.
         </p>
       ) : (
-        <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-2xs overflow-hidden">
-          <table className="w-full table-fixed text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-100/90 border-b border-slate-200 text-[11px] uppercase tracking-tight text-slate-700">
-                <th className="w-[7%] py-3 px-2 text-center font-extrabold">Pos.</th>
-                <th className="w-[11%] py-3 px-2 text-center font-extrabold text-indigo-950 bg-indigo-100/70">
-                  Puntos
-                </th>
-                <th className="w-[18%] py-3 px-2 font-extrabold">Alumno/a</th>
-                <th className="w-[17%] py-3 px-2 text-center font-extrabold">Progreso</th>
-                <th className="w-[8%] py-3 px-1 text-center font-extrabold">Entr.</th>
-                <th className="w-[13%] py-3 px-1.5 text-center font-extrabold">Comprensión</th>
-                <th className="w-[13%] py-3 px-1.5 text-center font-extrabold">Expresión</th>
-                <th className="w-[13%] py-3 px-2 text-center font-extrabold">Estado</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/70">
-              {rankingOrdenado.map((e, idx) => {
-                const nivelComp = e.nivel_comprension || e.nivel_logro;
-                const nivelExpr = e.nivel_expresion || e.nivel_logro;
+        <>
+          <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-2xs overflow-hidden">
+            <table className="w-full table-fixed text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-100/90 border-b border-slate-200 text-[11px] uppercase tracking-tight text-slate-700">
+                  <th className="w-[7%] py-3 px-2 text-center font-extrabold">Pos.</th>
+                  <th className="w-[11%] py-3 px-2 text-center font-extrabold text-indigo-950 bg-indigo-100/70">
+                    Puntos
+                  </th>
+                  <th className="w-[18%] py-3 px-2 font-extrabold">Alumno/a</th>
+                  <th className="w-[17%] py-3 px-2 text-center font-extrabold">Progreso</th>
+                  <th className="w-[8%] py-3 px-1 text-center font-extrabold">Entr.</th>
+                  <th className="w-[13%] py-3 px-1.5 text-center font-extrabold">Comprensión</th>
+                  <th className="w-[13%] py-3 px-1.5 text-center font-extrabold">Expresión</th>
+                  <th className="w-[13%] py-3 px-2 text-center font-extrabold">Estado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/70">
+                {rankingOrdenado.map((e, idx) => {
+                  const nivelComp = e.nivel_comprension || e.nivel_logro;
+                  const nivelExpr = e.nivel_expresion || e.nivel_logro;
+                  const comentarioAlu = e.ultima_evaluacion?.comentario_alumno?.trim();
+                  const abierto = alumnoIncidenciaAbierta === e.id;
 
-                const progreso = e.ultima_evaluacion?.progreso_pasos;
-                const dominados = progreso?.dominados ?? 0;
-                const totalPasos = progreso?.total ?? 0;
-                const porcentaje =
-                  totalPasos > 0 ? Math.round((dominados / totalPasos) * 100) : 0;
-                const todosDominados = totalPasos > 0 && dominados >= totalPasos;
+                  const progreso = e.ultima_evaluacion?.progreso_pasos;
+                  const dominados = progreso?.dominados ?? 0;
+                  const totalPasos = progreso?.total ?? 0;
+                  const porcentaje =
+                    totalPasos > 0 ? Math.round((dominados / totalPasos) * 100) : 0;
+                  const todosDominados = totalPasos > 0 && dominados >= totalPasos;
 
-                return (
-                  <tr
-                    key={e.id}
-                    className={`transition ${
-                      idx === 0
-                        ? "bg-amber-50/50 hover:bg-amber-50"
-                        : "hover:bg-slate-50"
-                    }`}
-                  >
-                    {/* Posición en el ranking */}
-                    <td className="py-2.5 px-2 text-center font-extrabold text-sm text-slate-800">
-                      {medallaPosicion(idx)}
-                    </td>
-
-                    {/* Puntuación destacada primero */}
-                    <td className="py-2.5 px-2 text-center bg-indigo-50/40">
-                      <span
-                        className={`inline-block font-mono text-xs sm:text-sm font-extrabold px-2.5 py-1 rounded-xl border shadow-2xs ${badgePuntuacion(
-                          e.puntuacionCalculada
-                        )}`}
+                  return (
+                    <React.Fragment key={e.id}>
+                      <tr
+                        className={`transition ${
+                          idx === 0
+                            ? "bg-amber-50/50 hover:bg-amber-50"
+                            : "hover:bg-slate-50"
+                        }`}
                       >
-                        {e.puntuacionCalculada.toFixed(1)}
-                      </span>
-                    </td>
+                        <td className="py-2.5 px-2 text-center font-extrabold text-sm text-slate-800">
+                          {medallaPosicion(idx)}
+                        </td>
 
-                    {/* Nombre del alumno */}
-                    <td className="py-2.5 px-2 font-bold text-slate-900 break-words leading-tight">
-                      {e.nombre_alumno}
-                    </td>
+                        <td className="py-2.5 px-2 text-center bg-indigo-50/40">
+                          <span
+                            className={`inline-block font-mono text-xs sm:text-sm font-extrabold px-2.5 py-1 rounded-xl border shadow-2xs ${badgePuntuacion(
+                              e.puntuacionCalculada
+                            )}`}
+                          >
+                            {e.puntuacionCalculada.toFixed(1)}
+                          </span>
+                        </td>
 
-                    {/* Progreso */}
-                    <td className="py-2.5 px-2 text-center">
-                      {totalPasos > 0 ? (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-800">
-                            <span>
-                              {dominados}/{totalPasos}
+                        <td className="py-2.5 px-2 font-bold text-slate-900 break-words leading-tight">
+                          <div className="flex flex-col items-start gap-1">
+                            <span>{e.nombre_alumno}</span>
+                            {comentarioAlu && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAlumnoIncidenciaAbierta(abierto ? null : e.id)
+                                }
+                                title={comentarioAlu}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-400 cursor-pointer transition"
+                              >
+                                💬 {abierto ? "Ocultar nota" : "Ver incidencia"}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-2 text-center">
+                          {totalPasos > 0 ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] font-bold text-slate-800">
+                                <span>
+                                  {dominados}/{totalPasos}
+                                </span>
+                                <span className="text-indigo-700">{porcentaje}%</span>
+                              </div>
+                              <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full transition-all duration-300 ${
+                                    e.superada || todosDominados
+                                      ? "bg-emerald-600"
+                                      : "bg-indigo-600"
+                                  }`}
+                                  style={{ width: `${porcentaje}%` }}
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] font-medium text-slate-500">En curso</span>
+                          )}
+                        </td>
+
+                        <td
+                          title="Entregas globales realizadas"
+                          className="py-2.5 px-1 text-center font-mono text-[11px] font-bold text-slate-700"
+                        >
+                          {e.intentos}/10
+                        </td>
+
+                        <td className="py-2.5 px-1.5 text-center">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border leading-tight ${badgeNivel(
+                              nivelComp
+                            )}`}
+                          >
+                            {nivelComp}
+                          </span>
+                        </td>
+
+                        <td className="py-2.5 px-1.5 text-center">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border leading-tight ${badgeNivel(
+                              nivelExpr
+                            )}`}
+                          >
+                            {nivelExpr}
+                          </span>
+                        </td>
+
+                        <td className="py-2.5 px-2 text-center">
+                          {e.superada ? (
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-950 border border-emerald-300 leading-tight">
+                              ✅ Superada
                             </span>
-                            <span className="text-indigo-700">{porcentaje}%</span>
-                          </div>
-                          <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full transition-all duration-300 ${
-                                e.superada || todosDominados
-                                  ? "bg-emerald-600"
-                                  : "bg-indigo-600"
-                              }`}
-                              style={{ width: `${porcentaje}%` }}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] font-medium text-slate-500">En curso</span>
+                          ) : e.intentos >= 10 ? (
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-950 border border-rose-300 leading-tight">
+                              ⛔ Agotados
+                            </span>
+                          ) : todosDominados ? (
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-950 border border-indigo-300 leading-tight">
+                              📤 Entregar
+                            </span>
+                          ) : (
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-950 border border-amber-300 leading-tight">
+                              ⏳ Activo
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+
+                      {comentarioAlu && abierto && (
+                        <tr className="bg-amber-50/90">
+                          <td colSpan={8} className="px-4 py-3 border-t border-amber-200">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="space-y-1">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-950 block">
+                                  💬 Observación / Incidencia de {e.nombre_alumno}:
+                                </span>
+                                <p className="text-xs sm:text-sm text-slate-900 leading-relaxed whitespace-pre-wrap">
+                                  {comentarioAlu}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setAlumnoIncidenciaAbierta(null)}
+                                className="text-xs font-bold text-amber-900 hover:text-amber-950 shrink-0 cursor-pointer"
+                              >
+                                ✕ Cerrar
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
                       )}
-                    </td>
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
 
-                    {/* Entregas */}
-                    <td
-                      title="Entregas globales realizadas"
-                      className="py-2.5 px-1 text-center font-mono text-[11px] font-bold text-slate-700"
-                    >
-                      {e.intentos}/10
-                    </td>
-
-                    {/* Comprensión */}
-                    <td className="py-2.5 px-1.5 text-center">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border leading-tight ${badgeNivel(
-                          nivelComp
-                        )}`}
-                      >
-                        {nivelComp}
+          {/* Resumen inferior de todas las incidencias/comentarios reportados en el aula */}
+          {incidenciasAlumnos.length > 0 && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 space-y-3">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-amber-950">
+                💬 Incidencias y comentarios del alumnado ({incidenciasAlumnos.length})
+              </div>
+              <div className="space-y-2">
+                {incidenciasAlumnos.map((alu) => (
+                  <div
+                    key={`inc-${alu.id}`}
+                    className="bg-white border border-amber-200 rounded-xl p-3 text-xs sm:text-sm space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-extrabold text-indigo-950">
+                        {alu.nombre_alumno}
                       </span>
-                    </td>
-
-                    {/* Expresión */}
-                    <td className="py-2.5 px-1.5 text-center">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border leading-tight ${badgeNivel(
-                          nivelExpr
-                        )}`}
-                      >
-                        {nivelExpr}
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Nota: {alu.puntuacionCalculada.toFixed(1)} · {alu.nivel_logro}
                       </span>
-                    </td>
-
-                    {/* Estado */}
-                    <td className="py-2.5 px-2 text-center">
-                      {e.superada ? (
-                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-950 border border-emerald-300 leading-tight">
-                          ✅ Superada
-                        </span>
-                      ) : e.intentos >= 10 ? (
-                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-950 border border-rose-300 leading-tight">
-                          ⛔ Agotados
-                        </span>
-                      ) : todosDominados ? (
-                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-950 border border-indigo-300 leading-tight">
-                          📤 Entregar
-                        </span>
-                      ) : (
-                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-950 border border-amber-300 leading-tight">
-                          ⏳ Activo
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    </div>
+                    <p className="text-slate-800 leading-relaxed whitespace-pre-wrap">
+                      {alu.ultima_evaluacion?.comentario_alumno}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
